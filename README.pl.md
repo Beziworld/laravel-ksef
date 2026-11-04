@@ -1,0 +1,186 @@
+# Laravel KSeF
+
+[![tests](https://github.com/beziworld/laravel-ksef/actions/workflows/tests.yml/badge.svg)](https://github.com/beziworld/laravel-ksef/actions/workflows/tests.yml)
+[![Latest Version](https://img.shields.io/packagist/v/beziworld/laravel-ksef.svg)](https://packagist.org/packages/beziworld/laravel-ksef)
+[![License](https://img.shields.io/packagist/l/beziworld/laravel-ksef.svg)](LICENSE.md)
+
+Klient KSeF 2.0 (Krajowy System e-Faktur) dla Laravela:
+
+- uwierzytelnianie tokenem KSeF (RSA-OAEP SHA-256), z cache i odświeżaniem tokenów dostępowych
+- szyfrowane sesje interaktywne (AES-256-CBC)
+- generator faktur FA(3) walidowany oficjalnym schematem XSD dołączonym do pakietu
+- status faktury, numer KSeF, UPO, pobieranie faktur i wyszukiwanie metadanych
+- link weryfikacyjny KOD I do kodu QR na wizualizacji faktury
+
+[English documentation](README.md)
+
+## Wymagania
+
+PHP 8.3+, Laravel 12 lub 13, `ext-openssl`, `ext-dom`. Szyfrowanie RSA-OAEP z SHA-256 realizuje
+[phpseclib](https://phpseclib.com), bo `openssl_public_encrypt()` w PHP obsługuje OAEP tylko z SHA-1, którego KSeF nie przyjmuje.
+
+## Instalacja
+
+```bash
+composer require beziworld/laravel-ksef
+php artisan vendor:publish --tag=ksef-config   # opcjonalnie
+```
+
+```dotenv
+KSEF_ENVIRONMENT=test        # test | demo | production
+KSEF_NIP=5261040828          # kontekst: podatnik, w imieniu którego działa aplikacja
+KSEF_TOKEN=20251104-EC-...   # token KSeF z uprawnieniami InvoiceWrite / InvoiceRead
+KSEF_SYSTEM_INFO="Mój ERP"   # zapisywane w nagłówku faktury (SystemInfo)
+KSEF_CACHE_STORE=            # store cache na tokeny i certyfikaty, pusty = domyślny
+```
+
+Token generujesz w aplikacji KSeF wybranego środowiska (sekcja Tokeny). Środowisko TEST przyjmuje dane fikcyjne,
+DEMO to przedprodukcja, a PRODUCTION wystawia faktury wywołujące skutki prawne.
+
+## Budowanie faktury FA(3)
+
+```php
+use Beziworld\Ksef\Fa3\Address;
+use Beziworld\Ksef\Fa3\Invoice;
+use Beziworld\Ksef\Fa3\Line;
+use Beziworld\Ksef\Fa3\Party;
+use Beziworld\Ksef\Fa3\PaymentMethod;
+use Beziworld\Ksef\Fa3\VatRate;
+
+$invoice = Invoice::make('FV/12/11/2026')
+    ->issuedAt('2026-11-04')
+    ->soldAt('2026-11-03')
+    ->seller(Party::company('5261040828', 'ACME Sp. z o.o.', Address::polish('ul. Prosta 1', '00-001', 'Warszawa'), 'faktury@acme.pl'))
+    ->buyer(Party::company('1234563218', 'Klient S.A.', Address::polish('ul. Polna 5', '30-001', 'Kraków')))
+    ->addLine(new Line('Wykonanie strony WWW', quantity: 1, unitNetPrice: 5000.00, vatRate: VatRate::Rate23, unit: 'usł.'))
+    ->addLine(new Line('Książka', quantity: 2, unitNetPrice: 39.99, vatRate: VatRate::Rate5))
+    ->payment(PaymentMethod::Transfer, dueDate: '2026-11-18', bankAccount: 'PL61 1090 1014 0000 0712 1981 2874');
+
+$xml = $invoice->validate();   // XML FA(3) sprawdzony dołączonym schematem XSD
+```
+
+Generator liczy sumy P_13_x / P_14_x dla każdej stawki i kwotę brutto P_15; VAT zaokrągla raz na stawkę.
+
+| Przypadek | Sposób |
+|---|---|
+| Konsument (bez NIP) | `Party::consumer('Jan Kowalski', $address)` |
+| Firma z UE | `Party::euCompany('DE', '123456789', 'Kunde GmbH', $address)` i `VatRate::ZeroIntraCommunity` |
+| Firma spoza UE | `Party::foreignCompany('US', '12-3456789', 'Client Inc.', $address)` i `VatRate::ZeroExport` |
+| Waluta obca | `->currency('EUR', 4.2512)` dodaje VAT przeliczony na PLN (P_14_xW) |
+| Zwolnienie / odwrotne obciążenie | `VatRate::Exempt` / `VatRate::ReverseCharge` (adnotacje ustawiane automatycznie) |
+| Faktura zapłacona | `->paid('2026-11-04')` |
+| GTU, PKWiU, GTIN | `new Line(..., gtu: 'GTU_12', pkwiu: '62.01.11.0', gtin: '5901234123457')` |
+
+W FA(3) nie ma zwykłej stawki „0%”: użyj `ZeroDomestic` (0 KR), `ZeroIntraCommunity` (0 WDT) lub `ZeroExport` (0 EX).
+
+### Faktura korygująca (KOR)
+
+```php
+use Beziworld\Ksef\Fa3\CorrectedInvoice;
+
+$correction = Invoice::make('FK/1/11/2026')
+    ->seller($seller)->buyer($buyer)
+    ->correcting(new CorrectedInvoice('FV/12/11/2026', '2026-11-04', ksefNumber: '5261040828-20261104-0100A0B0C0D0-AB'), 'Rabat')
+    ->addLine(new Line('Wykonanie strony WWW', 1, 5000.00, VatRate::Rate23, before: true))   // stan przed
+    ->addLine(new Line('Wykonanie strony WWW', 1, 4500.00, VatRate::Rate23));                // stan po
+```
+
+Sumy korekty to różnice (tutaj -500,00 netto i -115,00 VAT).
+
+## Wysyłka do KSeF
+
+```php
+use Beziworld\Ksef\Facades\Ksef;
+
+$status = Ksef::send($invoice);   // otwiera sesję, wysyła, zamyka sesję i czeka na wynik
+
+if ($status->isAccepted()) {
+    $invoiceModel->update(['ksef_number' => $status->ksefNumber]);
+} else {
+    logger()->warning('KSeF odrzucił fakturę', ['code' => $status->code, 'details' => $status->details]);
+}
+```
+
+`send()` przyjmuje obiekt `Invoice` albo gotowy XML FA(3), np. wygenerowany przez inny system.
+
+Przy wielu fakturach użyj jednej sesji:
+
+```php
+$session = Ksef::openSession();
+
+try {
+    $submitted = collect($invoices)->map(fn (Invoice $invoice) => Ksef::sendInvoice($session, $invoice));
+} finally {
+    Ksef::closeSession($session);
+}
+
+foreach ($submitted as $item) {
+    $status = Ksef::waitForInvoice($item);   // albo Ksef::invoiceStatus($item) w zadaniu kolejki
+    $upo = $status->isAccepted() ? Ksef::upo($item) : null;
+}
+```
+
+Zapisz `SubmittedInvoice::$sessionReferenceNumber` i `$invoiceReferenceNumber`, aby później odczytać status i UPO.
+Kody statusu: 100/150 w trakcie, 200 przyjęta (nadany numer KSeF), 440 duplikat, 450 błąd semantyki.
+
+## Faktury otrzymane i pobieranie
+
+```php
+$page = Ksef::queryInvoices('Subject2', now()->startOfMonth(), now());   // Subject1 = wystawione, Subject2 = otrzymane
+
+foreach ($page->invoices as $meta) {
+    $xml = Ksef::invoice($meta->ksefNumber);
+}
+```
+
+`InvoicePage::$hasMore` mówi, czy pobrać kolejną stronę (`pageOffset`); `isTruncated` oznacza limit wyników KSeF,
+więc zawęź zakres dat.
+
+## Kod QR (KOD I)
+
+Każda wizualizacja faktury (PDF, wydruk) musi zawierać kod QR z linkiem weryfikacyjnym:
+
+```php
+$url = Ksef::verificationUrl($xml);
+// https://qr.ksef.mf.gov.pl/invoice/5261040828/04-11-2026/<base64url(sha256(xml))>
+```
+
+Przekaż dokładnie ten XML, który trafił do KSeF, bo link zawiera jego skrót SHA-256. Kod QR wygenerujesz dowolną
+biblioteką (np. `simplesoftwareio/simple-qrcode`), a pod nim umieść numer KSeF.
+
+## Błędy
+
+| Wyjątek | Kiedy |
+|---|---|
+| `InvalidInvoice` | faktura jest niekompletna albo niezgodna z XSD (`errors()` zwraca komunikaty libxml) |
+| `AuthenticationException` | token jest błędny, unieważniony lub bez uprawnień |
+| `ApiException` | KSeF odrzucił żądanie: `exceptionCode()`, `httpStatus()`, `isRateLimited()`, `retryAfter()` |
+| `InvalidConfiguration` | brak NIP lub tokenu, nieznane środowisko |
+
+KSeF stosuje limity żądań (HTTP 429 z `Retry-After`). W zadaniach kolejki zwolnij job na `retryAfter()` sekund.
+Po HTTP 401 klient zapomina tokeny z cache i jednokrotnie powtarza żądanie z nowymi.
+
+## Bezpieczeństwo
+
+- Token KSeF jest odpowiednikiem hasła: trzymaj go w `.env` lub menedżerze sekretów, nigdy w repozytorium.
+- Tokeny dostępowe i odświeżające trafiają do skonfigurowanego cache; użyj store'a niewspółdzielonego z niezaufanym kodem.
+- Klucz symetryczny sesji istnieje tylko w pamięci, przez czas życia obiektu `OnlineSession`.
+
+## Rozwój
+
+```bash
+composer install
+composer ci   # pint --test, phpstan (poziom 8), pest
+```
+
+Testy walidują generowany XML oficjalnym schematem FA(3) i przechodzą cały przepływ uwierzytelniania oraz sesji na
+zasymulowanym API, które odszyfrowuje dane testowym kluczem RSA.
+
+## Autor
+
+Pakiet tworzy i rozwija **Kamil Ćwiertnia**, [beziworld.eu](https://beziworld.eu), [biuro@beziworld.eu](mailto:biuro@beziworld.eu).
+Potrzebujesz integracji z KSeF dla ERP, sklepu lub systemu fakturowego? Zapraszam do kontaktu przez [beziworld.eu](https://beziworld.eu).
+
+## Licencja
+
+MIT. Pliki XSD FA(3) w `resources/schema` publikuje Ministerstwo Finansów. Pakiet nie jest powiązany z Ministerstwem Finansów.

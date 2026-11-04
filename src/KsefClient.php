@@ -1,0 +1,472 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Beziworld\Ksef;
+
+use Beziworld\Ksef\Data\AccessTokens;
+use Beziworld\Ksef\Data\InvoicePage;
+use Beziworld\Ksef\Data\InvoiceStatus;
+use Beziworld\Ksef\Data\OnlineSession;
+use Beziworld\Ksef\Data\SubmittedInvoice;
+use Beziworld\Ksef\Exceptions\ApiException;
+use Beziworld\Ksef\Exceptions\AuthenticationException;
+use Beziworld\Ksef\Exceptions\InvalidConfiguration;
+use Beziworld\Ksef\Exceptions\KsefException;
+use Beziworld\Ksef\Fa3\Invoice;
+use Beziworld\Ksef\Support\Crypto;
+use Carbon\CarbonImmutable;
+use Closure;
+use DateTimeInterface;
+use DOMDocument;
+use DOMXPath;
+use Illuminate\Contracts\Cache\Factory as CacheFactory;
+use Illuminate\Contracts\Cache\Repository;
+use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\Factory as HttpFactory;
+use Illuminate\Http\Client\PendingRequest;
+use Illuminate\Http\Client\Response;
+use Illuminate\Support\Sleep;
+
+/**
+ * KSeF 2.0 API client.
+ *
+ * Authenticates with a KSeF token, caches the access and refresh tokens,
+ * sends FA(3) invoices in encrypted interactive sessions and reads their
+ * status, UPO and metadata.
+ */
+final class KsefClient
+{
+    public const string USAGE_TOKEN = 'KsefTokenEncryption';
+
+    public const string USAGE_SYMMETRIC_KEY = 'SymmetricKeyEncryption';
+
+    private ?AccessTokens $tokens = null;
+
+    public function __construct(
+        private readonly KsefConfig $config,
+        private readonly HttpFactory $http,
+        private readonly CacheFactory $cache,
+    ) {}
+
+    public function config(): KsefConfig
+    {
+        return $this->config;
+    }
+
+    /**
+     * Sends one invoice in its own session, waits for the result and closes the session.
+     *
+     * The returned status carries the KSeF number when the invoice was accepted.
+     */
+    public function send(Invoice|string $invoice): InvoiceStatus
+    {
+        $session = $this->openSession();
+
+        try {
+            $submitted = $this->sendInvoice($session, $invoice);
+        } finally {
+            $this->closeSession($session);
+        }
+
+        return $this->waitForInvoice($submitted);
+    }
+
+    /**
+     * Opens an interactive session for FA(3) invoices with a fresh AES-256 key.
+     */
+    public function openSession(): OnlineSession
+    {
+        $key = random_bytes(32);
+        $iv = random_bytes(16);
+        $certificate = $this->certificate(self::USAGE_SYMMETRIC_KEY);
+
+        $data = $this->json(fn(): Response => $this->authorized()->post('/sessions/online', [
+            'formCode' => ['systemCode' => 'FA (3)', 'schemaVersion' => '1-0E', 'value' => 'FA'],
+            'encryption' => [
+                'encryptedSymmetricKey' => base64_encode(Crypto::rsaEncrypt($certificate['certificate'], $key)),
+                'initializationVector' => base64_encode($iv),
+            ],
+        ]));
+
+        return new OnlineSession(
+            referenceNumber: self::string($data, 'referenceNumber') ?? throw new KsefException('KSeF returned no session reference number.'),
+            validUntil: ($until = self::string($data, 'validUntil')) !== null ? CarbonImmutable::parse($until) : null,
+            symmetricKey: $key,
+            initializationVector: $iv,
+        );
+    }
+
+    /**
+     * Encrypts and sends an invoice in an open session; processing continues asynchronously.
+     */
+    public function sendInvoice(OnlineSession $session, Invoice|string $invoice): SubmittedInvoice
+    {
+        $xml = $invoice instanceof Invoice ? $invoice->toXml($this->config->systemInfo) : $invoice;
+        $encrypted = Crypto::aesEncrypt($xml, $session->symmetricKey, $session->initializationVector);
+
+        $data = $this->json(fn(): Response => $this->authorized()->post('/sessions/online/' . rawurlencode($session->referenceNumber) . '/invoices', [
+            'invoiceHash' => Crypto::sha256($xml),
+            'invoiceSize' => strlen($xml),
+            'encryptedInvoiceHash' => Crypto::sha256($encrypted),
+            'encryptedInvoiceSize' => strlen($encrypted),
+            'encryptedInvoiceContent' => base64_encode($encrypted),
+        ]));
+
+        return new SubmittedInvoice(
+            $session->referenceNumber,
+            self::string($data, 'referenceNumber') ?? throw new KsefException('KSeF returned no invoice reference number.'),
+        );
+    }
+
+    public function closeSession(OnlineSession|string $session): void
+    {
+        $reference = $session instanceof OnlineSession ? $session->referenceNumber : $session;
+
+        $this->ensureSuccessful(fn(): Response => $this->authorized()->post('/sessions/online/' . rawurlencode($reference) . '/close'));
+    }
+
+    /**
+     * @return array<array-key, mixed>
+     */
+    public function sessionStatus(string $sessionReference): array
+    {
+        return $this->json(fn(): Response => $this->authorized()->get('/sessions/' . rawurlencode($sessionReference)));
+    }
+
+    public function invoiceStatus(SubmittedInvoice $invoice): InvoiceStatus
+    {
+        return InvoiceStatus::fromArray($this->json(fn(): Response => $this->authorized()->get($this->invoicePath($invoice))));
+    }
+
+    /**
+     * Polls the invoice status until KSeF finishes processing it.
+     *
+     * @throws ApiException When processing does not finish within the configured attempts.
+     */
+    public function waitForInvoice(SubmittedInvoice $invoice): InvoiceStatus
+    {
+        for ($attempt = 1; $attempt <= $this->config->pollAttempts; $attempt++) {
+            $status = $this->invoiceStatus($invoice);
+
+            if (! $status->isProcessing()) {
+                return $status;
+            }
+
+            Sleep::usleep($this->config->pollIntervalMs * 1000);
+        }
+
+        throw ApiException::timeout('the invoice ' . $invoice->invoiceReferenceNumber);
+    }
+
+    /**
+     * Official confirmation of receipt (UPO) of an accepted invoice, as XML.
+     */
+    public function upo(SubmittedInvoice $invoice): string
+    {
+        return $this->ensureSuccessful(fn(): Response => $this->authorized()->accept('application/xml')->get($this->invoicePath($invoice) . '/upo'))->body();
+    }
+
+    /**
+     * Downloads an invoice XML by its KSeF number.
+     */
+    public function invoice(string $ksefNumber): string
+    {
+        return $this->ensureSuccessful(fn(): Response => $this->authorized()->accept('application/xml')->get('/invoices/ksef/' . rawurlencode($ksefNumber)))->body();
+    }
+
+    /**
+     * Lists invoice metadata issued by the context (Subject1) or received by it (Subject2).
+     *
+     * @param 'Subject1'|'Subject2'|'Subject3'|'SubjectAuthorized' $subjectType
+     * @param 'Issue'|'Invoicing'|'PermanentStorage' $dateType
+     * @param array<string, mixed> $filters Additional query filters, e.g. ['currencyCodes' => ['EUR']].
+     */
+    public function queryInvoices(
+        string $subjectType,
+        DateTimeInterface|string $from,
+        DateTimeInterface|string $to,
+        string $dateType = 'Invoicing',
+        int $pageOffset = 0,
+        int $pageSize = 100,
+        array $filters = [],
+    ): InvoicePage {
+        $query = http_build_query(['sortOrder' => 'Asc', 'pageOffset' => max(0, $pageOffset), 'pageSize' => min(250, max(10, $pageSize))]);
+
+        return InvoicePage::fromArray($this->json(fn(): Response => $this->authorized()->post('/invoices/query/metadata?' . $query, [
+            'subjectType' => $subjectType,
+            'dateRange' => [
+                'dateType' => $dateType,
+                'from' => CarbonImmutable::parse($from)->toIso8601String(),
+                'to' => CarbonImmutable::parse($to)->toIso8601String(),
+            ],
+        ] + $filters)));
+    }
+
+    /**
+     * Verification link encoded in the invoice QR code (KOD I) required on visualisations.
+     */
+    public function verificationUrl(Invoice|string $invoice): string
+    {
+        $xml = $invoice instanceof Invoice ? $invoice->toXml($this->config->systemInfo) : $invoice;
+        [$nip, $issueDate] = self::sellerAndDate($xml);
+
+        return sprintf(
+            '%s/invoice/%s/%s/%s',
+            $this->config->environment->qrUrl(),
+            $nip,
+            CarbonImmutable::parse($issueDate)->format('d-m-Y'),
+            Crypto::base64Url(hash('sha256', $xml, true)),
+        );
+    }
+
+    /**
+     * Returns a valid access token, refreshing or re-authenticating when needed.
+     */
+    public function accessToken(): string
+    {
+        $tokens = $this->tokens ?? $this->cachedTokens();
+
+        if ($tokens !== null && $tokens->accessValid()) {
+            return ($this->tokens = $tokens)->accessToken;
+        }
+
+        if ($tokens !== null && $tokens->refreshValid()) {
+            try {
+                return $this->remember($this->refresh($tokens))->accessToken;
+            } catch (ApiException) {
+                // The refresh token was revoked; fall back to full authentication.
+            }
+        }
+
+        return $this->remember($this->authenticate())->accessToken;
+    }
+
+    /**
+     * Performs the full KSeF token authentication and redeems the resulting tokens.
+     */
+    public function authenticate(): AccessTokens
+    {
+        $token = $this->config->token ?? throw InvalidConfiguration::missing('token', 'KSEF_TOKEN');
+        $challenge = $this->json(fn(): Response => $this->request()->post('/auth/challenge'));
+        $timestampMs = is_numeric($challenge['timestampMs'] ?? null)
+            ? (string) $challenge['timestampMs']
+            : (string) CarbonImmutable::parse(self::string($challenge, 'timestamp') ?? 'now')->getTimestampMs();
+        $certificate = $this->certificate(self::USAGE_TOKEN);
+
+        $init = $this->json(fn(): Response => $this->request()->post('/auth/ksef-token', [
+            'challenge' => self::string($challenge, 'challenge') ?? throw new KsefException('KSeF returned no authentication challenge.'),
+            'contextIdentifier' => ['type' => 'Nip', 'value' => $this->config->nip],
+            'encryptedToken' => base64_encode(Crypto::rsaEncrypt($certificate['certificate'], $token . '|' . $timestampMs)),
+        ]));
+
+        $reference = self::string($init, 'referenceNumber') ?? throw new KsefException('KSeF returned no authentication reference number.');
+        $authenticationToken = is_array($init['authenticationToken'] ?? null) ? self::string($init['authenticationToken'], 'token') : null;
+        $authenticationToken ??= throw new KsefException('KSeF returned no authentication token.');
+
+        $this->awaitAuthentication($reference, $authenticationToken);
+
+        return AccessTokens::fromArray($this->json(fn(): Response => $this->request()->withToken($authenticationToken)->post('/auth/token/redeem')));
+    }
+
+    /**
+     * Forgets the cached tokens, forcing authentication on the next call.
+     */
+    public function forgetTokens(): void
+    {
+        $this->tokens = null;
+        $this->store()->forget($this->cacheKey('tokens'));
+    }
+
+    /**
+     * Valid public key certificate published by KSeF for the given usage.
+     *
+     * @return array{certificate: string, publicKeyId: ?string}
+     */
+    public function certificate(string $usage): array
+    {
+        /** @var array<array-key, mixed> $certificates */
+        $certificates = $this->store()->remember($this->cacheKey('certificates'), 3600, fn(): array => $this->json(fn(): Response => $this->request()->get('/security/public-key-certificates')));
+        $now = CarbonImmutable::now();
+
+        foreach ($certificates as $certificate) {
+            if (! is_array($certificate) || ! is_string($certificate['certificate'] ?? null)) {
+                continue;
+            }
+
+            $usages = is_array($certificate['usage'] ?? null) ? $certificate['usage'] : [];
+            $from = self::string($certificate, 'validFrom');
+            $to = self::string($certificate, 'validTo');
+
+            if (in_array($usage, $usages, true)
+                && ($from === null || CarbonImmutable::parse($from)->lessThanOrEqualTo($now))
+                && ($to === null || CarbonImmutable::parse($to)->greaterThan($now))) {
+                return ['certificate' => $certificate['certificate'], 'publicKeyId' => self::string($certificate, 'publicKeyId')];
+            }
+        }
+
+        throw AuthenticationException::noCertificate($usage);
+    }
+
+    private function awaitAuthentication(string $reference, string $authenticationToken): void
+    {
+        for ($attempt = 1; $attempt <= $this->config->pollAttempts; $attempt++) {
+            $data = $this->json(fn(): Response => $this->request()->withToken($authenticationToken)->get('/auth/' . rawurlencode($reference)));
+            $status = is_array($data['status'] ?? null) ? $data['status'] : [];
+            $code = is_numeric($status['code'] ?? null) ? (int) $status['code'] : 0;
+
+            if ($code === 200) {
+                return;
+            }
+
+            if ($code !== 100) {
+                $details = is_array($status['details'] ?? null) ? implode('; ', array_filter($status['details'], is_string(...))) : '';
+                $description = self::string($status, 'description');
+
+                $reason = trim(($description ?? '') . ($details !== '' ? ' (' . $details . ')' : ''));
+
+                throw AuthenticationException::failed($code, $reason !== '' ? $reason : null);
+            }
+
+            Sleep::usleep($this->config->pollIntervalMs * 1000);
+        }
+
+        throw AuthenticationException::timeout();
+    }
+
+    private function refresh(AccessTokens $tokens): AccessTokens
+    {
+        $data = $this->json(fn(): Response => $this->request()->withToken((string) $tokens->refreshToken)->post('/auth/token/refresh'), false);
+
+        return AccessTokens::fromArray($data, $tokens);
+    }
+
+    private function remember(AccessTokens $tokens): AccessTokens
+    {
+        $this->tokens = $tokens;
+        $expires = $tokens->refreshValidUntil ?? $tokens->accessValidUntil;
+        $seconds = max(1, (int) CarbonImmutable::now()->diffInSeconds($expires, false));
+
+        $this->store()->put($this->cacheKey('tokens'), $tokens->toArray(), $seconds);
+
+        return $tokens;
+    }
+
+    private function cachedTokens(): ?AccessTokens
+    {
+        $cached = $this->store()->get($this->cacheKey('tokens'));
+
+        return is_array($cached) ? AccessTokens::fromArray($cached) : null;
+    }
+
+    private function cacheKey(string $suffix): string
+    {
+        $scope = $suffix === 'certificates'
+            ? $this->config->environment->value
+            : $this->config->environment->value . ':' . $this->config->nip . ':' . substr(hash('sha256', (string) $this->config->token), 0, 16);
+
+        return $this->config->cachePrefix . ':' . $scope . ':' . $suffix;
+    }
+
+    private function store(): Repository
+    {
+        return $this->cache->store($this->config->cacheStore);
+    }
+
+    private function invoicePath(SubmittedInvoice $invoice): string
+    {
+        return '/sessions/' . rawurlencode($invoice->sessionReferenceNumber) . '/invoices/' . rawurlencode($invoice->invoiceReferenceNumber);
+    }
+
+    private function request(): PendingRequest
+    {
+        return $this->http->createPendingRequest()->baseUrl($this->config->environment->apiUrl())
+            ->acceptJson()
+            ->asJson()
+            ->timeout($this->config->timeout)
+            ->withHeaders(['X-Error-Format' => 'problem-details']);
+    }
+
+    private function authorized(): PendingRequest
+    {
+        return $this->request()->withToken($this->accessToken());
+    }
+
+    /**
+     * @param Closure(): Response $request
+     * @return array<array-key, mixed>
+     */
+    private function json(Closure $request, bool $retryUnauthorized = true): array
+    {
+        $data = $this->ensureSuccessful($request, $retryUnauthorized)->json();
+
+        return is_array($data) ? $data : [];
+    }
+
+    /**
+     * Executes a request and converts failures into ApiException.
+     *
+     * HTTP 401 means the cached access token was revoked or expired early; the
+     * tokens are forgotten and the request is repeated once, which makes it
+     * authenticate again. A rejected request was not processed, so repeating
+     * it is safe even for non-idempotent calls.
+     *
+     * @param Closure(): Response $request
+     */
+    private function ensureSuccessful(Closure $request, bool $retryUnauthorized = true): Response
+    {
+        try {
+            $response = $request();
+        } catch (ConnectionException $exception) {
+            throw ApiException::transport($exception);
+        }
+
+        if ($response->successful()) {
+            return $response;
+        }
+
+        if ($response->status() === 401) {
+            $this->forgetTokens();
+
+            if ($retryUnauthorized) {
+                return $this->ensureSuccessful($request, false);
+            }
+        }
+
+        $payload = $response->json();
+        $retryAfter = $response->header('Retry-After');
+
+        throw ApiException::fromResponse(is_array($payload) ? $payload : [], $response->status(), is_numeric($retryAfter) ? (int) $retryAfter : null);
+    }
+
+    /**
+     * @return array{0: string, 1: string}
+     */
+    private static function sellerAndDate(string $xml): array
+    {
+        $dom = new DOMDocument();
+
+        if (! @$dom->loadXML($xml, LIBXML_NONET)) {
+            throw new KsefException('The invoice XML cannot be parsed.');
+        }
+
+        $xpath = new DOMXPath($dom);
+        $xpath->registerNamespace('fa', Invoice::NAMESPACE);
+        $nip = trim((string) $xpath->evaluate('string(/fa:Faktura/fa:Podmiot1/fa:DaneIdentyfikacyjne/fa:NIP)'));
+        $date = trim((string) $xpath->evaluate('string(/fa:Faktura/fa:Fa/fa:P_1)'));
+
+        if ($nip === '' || $date === '') {
+            throw new KsefException('The invoice XML has no seller NIP or issue date.');
+        }
+
+        return [$nip, $date];
+    }
+
+    /**
+     * @param array<array-key, mixed> $data
+     */
+    private static function string(array $data, string $key): ?string
+    {
+        return is_scalar($data[$key] ?? null) && (string) $data[$key] !== '' ? (string) $data[$key] : null;
+    }
+}
