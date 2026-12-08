@@ -6,7 +6,7 @@
 
 Klient KSeF 2.0 (Krajowy System e-Faktur) dla Laravela:
 
-- uwierzytelnianie tokenem KSeF (RSA-OAEP SHA-256), z cache i odświeżaniem tokenów dostępowych
+- uwierzytelnianie tokenem KSeF (RSA-OAEP SHA-256) lub podpisem XAdES (certyfikat kwalifikowany albo certyfikat KSeF), z cache i odświeżaniem tokenów dostępowych
 - szyfrowane sesje interaktywne (AES-256-CBC)
 - generator faktur FA(3) walidowany oficjalnym schematem XSD dołączonym do pakietu
 - status faktury, numer KSeF, UPO, pobieranie faktur i wyszukiwanie metadanych
@@ -36,6 +36,37 @@ KSEF_CACHE_STORE=            # store cache na tokeny i certyfikaty, pusty = domy
 
 Token generujesz w aplikacji KSeF wybranego środowiska (sekcja Tokeny). Środowisko TEST przyjmuje dane fikcyjne,
 DEMO to przedprodukcja, a PRODUCTION wystawia faktury wywołujące skutki prawne.
+
+### Uwierzytelnianie certyfikatem (XAdES)
+
+Zamiast tokena KSeF aplikacja może podpisać żądanie uwierzytelnienia (`AuthTokenRequest`) certyfikatem kwalifikowanym
+(osobistym lub pieczęcią firmową) albo certyfikatem KSeF typu Authentication. Podpis składa opcjonalny pakiet
+[beziworld/laravel-xades](https://github.com/beziworld/laravel-xades):
+
+```bash
+composer require beziworld/laravel-xades
+```
+
+```dotenv
+KSEF_AUTH_METHOD=certificate            # opcjonalnie: token | certificate (gdy ustawione oba, wygrywa token)
+KSEF_CERTIFICATE_PATH=/secure/seal.p12  # plik PKCS#12 albo certyfikat PEM razem z KSEF_CERTIFICATE_KEY
+KSEF_CERTIFICATE_PASSWORD=secret        # hasło PKCS#12 lub hasło klucza PEM
+KSEF_CERTIFICATE_SUBJECT=certificateSubject   # albo certificateFingerprint
+KSEF_VERIFY_CERTIFICATE_CHAIN=false     # tylko TEST: KSeF sprawdzi łańcuch certyfikatu samopodpisanego
+```
+
+Wtedy `Ksef::accessToken()` i pozostałe wywołania uwierzytelniają się podpisem XAdES-BES (otaczanym). Na DEMO
+i produkcji KSeF sprawdza certyfikaty kwalifikowane przez OCSP/CRL, więc uwierzytelnianie może chwilę pozostawać
+„w toku”; przy przekroczeniu czasu zwiększ `KSEF_POLL_ATTEMPTS`. Certyfikat KSeF jest weryfikowany od razu.
+
+Gdy podpis powstaje poza aplikacją (karta kryptograficzna, usługa podpisu, Profil Zaufany), zbuduj i wyślij dokument
+samodzielnie:
+
+```php
+$challenge = Ksef::challenge()['challenge'];
+$xml = Ksef::authTokenRequest($challenge);          // niepodpisany AuthTokenRequest dla KSEF_NIP
+$tokens = Ksef::authenticateWithSignedRequest($signedXml);
+```
 
 ## Budowanie faktury FA(3)
 

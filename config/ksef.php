@@ -33,6 +33,41 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Certificate authentication (XAdES)
+    |--------------------------------------------------------------------------
+    |
+    | Instead of a KSeF token the application can sign the authentication
+    | request with a qualified certificate (personal or company seal) or a KSeF
+    | certificate of the Authentication type. Requires the optional package
+    | beziworld/laravel-xades.
+    |
+    | "auth_method" is "token" or "certificate"; when empty, the token is used
+    | if KSEF_TOKEN is set and the certificate otherwise.
+    |
+    | "path" points to a PKCS#12 bundle (.p12/.pfx, "password" unlocks it) or
+    | to a PEM certificate with the PEM private key in "key" ("password" is
+    | then the key passphrase). Both may also hold the PEM content itself.
+    |
+    | "subject_identifier" is "certificateSubject" (KSeF reads the NIP or
+    | PESEL from the certificate) or "certificateFingerprint" (permissions were
+    | granted to the SHA-256 fingerprint of the certificate). "verify_chain"
+    | makes KSeF check the chain and revocation status on the TEST environment,
+    | which otherwise accepts self-signed certificates.
+    |
+    */
+
+    'auth_method' => env('KSEF_AUTH_METHOD'),
+
+    'certificate' => [
+        'path' => env('KSEF_CERTIFICATE_PATH'),
+        'key' => env('KSEF_CERTIFICATE_KEY'),
+        'password' => env('KSEF_CERTIFICATE_PASSWORD'),
+        'subject_identifier' => env('KSEF_CERTIFICATE_SUBJECT', 'certificateSubject'),
+        'verify_chain' => (bool) env('KSEF_VERIFY_CERTIFICATE_CHAIN', false),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
     | Behaviour
     |--------------------------------------------------------------------------
     */

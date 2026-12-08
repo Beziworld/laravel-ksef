@@ -14,6 +14,11 @@ final class AuthenticationException extends KsefException
         return new self(sprintf('KSeF authentication failed (%d): %s', $code, $description ?? 'unknown reason'), $code);
     }
 
+    public static function signing(\Throwable $previous): self
+    {
+        return new self('KSeF authentication cannot sign the request with the certificate: ' . $previous->getMessage(), 0, $previous);
+    }
+
     public static function timeout(): self
     {
         return new self('KSeF authentication is still in progress; try again later.');

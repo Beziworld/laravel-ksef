@@ -14,7 +14,9 @@ use Beziworld\Ksef\Exceptions\AuthenticationException;
 use Beziworld\Ksef\Exceptions\InvalidConfiguration;
 use Beziworld\Ksef\Exceptions\KsefException;
 use Beziworld\Ksef\Fa3\Invoice;
+use Beziworld\Ksef\Support\AuthTokenRequest;
 use Beziworld\Ksef\Support\Crypto;
+use Beziworld\Ksef\Support\XadesSigner;
 use Carbon\CarbonImmutable;
 use Closure;
 use DateTimeInterface;
@@ -243,30 +245,62 @@ final class KsefClient
     }
 
     /**
-     * Performs the full KSeF token authentication and redeems the resulting tokens.
+     * Performs the full authentication (KSeF token or XAdES signature) and redeems the resulting tokens.
      */
     public function authenticate(): AccessTokens
     {
+        if ($this->config->usesCertificate()) {
+            $signer = $this->xadesSigner();
+            $challenge = $this->challenge();
+
+            return $this->completeAuthentication($this->submitSignedRequest($signer->sign($this->authTokenRequest($challenge['challenge']))));
+        }
+
         $token = $this->config->token ?? throw InvalidConfiguration::missing('token', 'KSEF_TOKEN');
-        $challenge = $this->json(fn(): Response => $this->request()->post('/auth/challenge'));
-        $timestampMs = is_numeric($challenge['timestampMs'] ?? null)
-            ? (string) $challenge['timestampMs']
-            : (string) CarbonImmutable::parse(self::string($challenge, 'timestamp') ?? 'now')->getTimestampMs();
+        $challenge = $this->challenge();
         $certificate = $this->certificate(self::USAGE_TOKEN);
 
-        $init = $this->json(fn(): Response => $this->request()->post('/auth/ksef-token', [
-            'challenge' => self::string($challenge, 'challenge') ?? throw new KsefException('KSeF returned no authentication challenge.'),
+        return $this->completeAuthentication($this->json(fn(): Response => $this->request()->post('/auth/ksef-token', [
+            'challenge' => $challenge['challenge'],
             'contextIdentifier' => ['type' => 'Nip', 'value' => $this->config->nip],
-            'encryptedToken' => base64_encode(Crypto::rsaEncrypt($certificate['certificate'], $token . '|' . $timestampMs)),
-        ] + self::publicKeyId($certificate)));
+            'encryptedToken' => base64_encode(Crypto::rsaEncrypt($certificate['certificate'], $token . '|' . $challenge['timestampMs'])),
+        ] + self::publicKeyId($certificate))));
+    }
 
-        $reference = self::string($init, 'referenceNumber') ?? throw new KsefException('KSeF returned no authentication reference number.');
-        $authenticationToken = is_array($init['authenticationToken'] ?? null) ? self::string($init['authenticationToken'], 'token') : null;
-        $authenticationToken ??= throw new KsefException('KSeF returned no authentication token.');
+    /**
+     * Starts an authentication: the challenge (valid for 10 minutes) and its timestamp in milliseconds.
+     *
+     * @return array{challenge: string, timestampMs: string}
+     */
+    public function challenge(): array
+    {
+        $challenge = $this->json(fn(): Response => $this->request()->post('/auth/challenge'));
 
-        $this->awaitAuthentication($reference, $authenticationToken);
+        return [
+            'challenge' => self::string($challenge, 'challenge') ?? throw new KsefException('KSeF returned no authentication challenge.'),
+            'timestampMs' => is_numeric($challenge['timestampMs'] ?? null)
+                ? (string) $challenge['timestampMs']
+                : (string) CarbonImmutable::parse(self::string($challenge, 'timestamp') ?? 'now')->getTimestampMs(),
+        ];
+    }
 
-        return AccessTokens::fromArray($this->json(fn(): Response => $this->request()->withToken($authenticationToken)->post('/auth/token/redeem')));
+    /**
+     * Unsigned AuthTokenRequest for the configured context, to be signed with XAdES.
+     *
+     * Use it with authenticateWithSignedRequest() when the signature is made
+     * outside the application, e.g. by a hardware token or a signing service.
+     */
+    public function authTokenRequest(string $challenge): string
+    {
+        return AuthTokenRequest::xml($challenge, $this->config->nip, $this->config->subjectIdentifierType);
+    }
+
+    /**
+     * Authenticates with an AuthTokenRequest signed elsewhere and caches the resulting tokens.
+     */
+    public function authenticateWithSignedRequest(string $signedXml): AccessTokens
+    {
+        return $this->remember($this->completeAuthentication($this->submitSignedRequest($signedXml)));
     }
 
     /**
@@ -334,6 +368,47 @@ final class KsefClient
         return $certificate['publicKeyId'] !== null ? ['publicKeyId' => $certificate['publicKeyId']] : [];
     }
 
+    /**
+     * Sends a signed AuthTokenRequest to KSeF.
+     *
+     * @return array<array-key, mixed>
+     */
+    private function submitSignedRequest(string $xml): array
+    {
+        $query = $this->config->verifyCertificateChain ? '?verifyCertificateChain=true' : '';
+
+        return $this->json(fn(): Response => $this->request()->withBody($xml, 'application/xml')->post('/auth/xades-signature' . $query));
+    }
+
+    /**
+     * Waits for KSeF to accept the authentication and redeems the access and refresh tokens.
+     *
+     * @param array<array-key, mixed> $init Response of the request that started the authentication.
+     */
+    private function completeAuthentication(array $init): AccessTokens
+    {
+        $reference = self::string($init, 'referenceNumber') ?? throw new KsefException('KSeF returned no authentication reference number.');
+        $authenticationToken = is_array($init['authenticationToken'] ?? null) ? self::string($init['authenticationToken'], 'token') : null;
+        $authenticationToken ??= throw new KsefException('KSeF returned no authentication token.');
+
+        $this->awaitAuthentication($reference, $authenticationToken);
+
+        return AccessTokens::fromArray($this->json(fn(): Response => $this->request()->withToken($authenticationToken)->post('/auth/token/redeem')));
+    }
+
+    private function xadesSigner(): XadesSigner
+    {
+        if (! XadesSigner::available()) {
+            throw InvalidConfiguration::xadesMissing();
+        }
+
+        return new XadesSigner(
+            $this->config->certificatePath ?? throw InvalidConfiguration::missing('certificate.path', 'KSEF_CERTIFICATE_PATH'),
+            $this->config->certificateKey,
+            $this->config->certificatePassword,
+        );
+    }
+
     private function awaitAuthentication(string $reference, string $authenticationToken): void
     {
         for ($attempt = 1; $attempt <= $this->config->pollAttempts; $attempt++) {
@@ -389,9 +464,19 @@ final class KsefClient
     {
         $scope = $suffix === 'certificates'
             ? $this->config->environment->value
-            : $this->config->environment->value . ':' . $this->config->nip . ':' . substr(hash('sha256', (string) $this->config->token), 0, 16);
+            : $this->config->environment->value . ':' . $this->config->nip . ':' . substr(hash('sha256', $this->credential()), 0, 16);
 
         return $this->config->cachePrefix . ':' . $scope . ':' . $suffix;
+    }
+
+    /**
+     * Identity of the configured credentials, which scopes the cached tokens.
+     */
+    private function credential(): string
+    {
+        return $this->config->usesCertificate()
+            ? 'certificate:' . $this->config->certificatePath . ':' . $this->config->subjectIdentifierType
+            : (string) $this->config->token;
     }
 
     private function store(): Repository

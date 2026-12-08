@@ -44,6 +44,16 @@ abstract class TestCase extends Orchestra
         return self::$key ?? throw new \LogicException('No test key.');
     }
 
+    public static function certificatePem(): string
+    {
+        return "-----BEGIN CERTIFICATE-----\n" . chunk_split(self::certificate(), 64, "\n") . "-----END CERTIFICATE-----\n";
+    }
+
+    public static function privateKeyPem(): string
+    {
+        return self::privateKey()->toString('PKCS8');
+    }
+
     /**
      * Self-signed certificate (Base64 DER) standing in for the KSeF public key certificates.
      */

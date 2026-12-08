@@ -29,12 +29,16 @@
         "illuminate/support": "^12.0|^13.0"
     },
     "require-dev": {
+        "beziworld/laravel-xades": "^1.0",
         "larastan/larastan": "^3.0",
         "laravel/pint": "^1.18",
         "orchestra/testbench": "^10.0|^11.0",
         "pestphp/pest": "^3.7|^4.0",
         "pestphp/pest-plugin-laravel": "^3.0|^4.0",
         "phpstan/phpstan-strict-rules": "^2.0"
+    },
+    "suggest": {
+        "beziworld/laravel-xades": "Required for authentication with a qualified or KSeF certificate (XAdES-signed AuthTokenRequest)."
     },
     "autoload": {
         "psr-4": {

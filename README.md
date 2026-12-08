@@ -6,7 +6,7 @@
 
 KSeF 2.0 (Krajowy System e-Faktur, the Polish National e-Invoicing System) client for Laravel:
 
-- authentication with a KSeF token (RSA-OAEP SHA-256), with cached and refreshed access tokens
+- authentication with a KSeF token (RSA-OAEP SHA-256) or a XAdES-signed request (qualified or KSeF certificate), with cached and refreshed access tokens
 - encrypted interactive sessions (AES-256-CBC)
 - a fluent FA(3) invoice builder that validates against the official XSD shipped with the package
 - invoice status, KSeF number, UPO, invoice download and metadata queries
@@ -36,6 +36,37 @@ KSEF_CACHE_STORE=            # cache store for tokens and certificates, default 
 
 Generate the token in the KSeF application of the selected environment (Tokens section). The TEST environment accepts
 fictitious data, DEMO is the pre-production environment and PRODUCTION issues legally binding invoices.
+
+### Certificate authentication (XAdES)
+
+Instead of a KSeF token, the application can sign the authentication request (`AuthTokenRequest`) with a qualified
+certificate (personal certificate or company seal) or with a KSeF certificate of the Authentication type. Signing uses
+the optional package [beziworld/laravel-xades](https://github.com/beziworld/laravel-xades):
+
+```bash
+composer require beziworld/laravel-xades
+```
+
+```dotenv
+KSEF_AUTH_METHOD=certificate            # optional: token | certificate (token wins when both are set)
+KSEF_CERTIFICATE_PATH=/secure/seal.p12  # PKCS#12 bundle, or a PEM certificate together with KSEF_CERTIFICATE_KEY
+KSEF_CERTIFICATE_PASSWORD=secret        # PKCS#12 password or PEM key passphrase
+KSEF_CERTIFICATE_SUBJECT=certificateSubject   # or certificateFingerprint
+KSEF_VERIFY_CERTIFICATE_CHAIN=false     # TEST only: make KSeF check the chain of a self-signed certificate
+```
+
+`Ksef::accessToken()` and every other call then authenticate with an enveloped XAdES-BES signature. On DEMO and
+PRODUCTION KSeF checks qualified certificates with OCSP/CRL, so the authentication may stay "in progress" for a while;
+raise `KSEF_POLL_ATTEMPTS` if it times out. A KSeF certificate is verified immediately.
+
+When the signature is made elsewhere (hardware token, signing service, Profil Zaufany), build and send the document
+yourself:
+
+```php
+$challenge = Ksef::challenge()['challenge'];
+$xml = Ksef::authTokenRequest($challenge);          // unsigned AuthTokenRequest for KSEF_NIP
+$tokens = Ksef::authenticateWithSignedRequest($signedXml);
+```
 
 ## Build an FA(3) invoice
 
