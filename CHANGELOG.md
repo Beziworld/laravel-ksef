@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-08
+
 ### Added
 
 - The public key identifier (`publicKeyId`) is sent with the encrypted token and session keys, so KSeF selects the right key during a key rotation.
