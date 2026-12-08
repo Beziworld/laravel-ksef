@@ -29,6 +29,8 @@ final readonly class InvoiceMetadata
         public ?string $currency,
         public ?string $invoiceType,
         public array $raw = [],
+        public ?CarbonImmutable $acquisitionDate = null,
+        public ?CarbonImmutable $permanentStorageDate = null,
     ) {}
 
     /**
@@ -58,6 +60,8 @@ final readonly class InvoiceMetadata
             currency: $string($data, 'currency'),
             invoiceType: $string($data, 'invoiceType'),
             raw: $data,
+            acquisitionDate: $date('acquisitionDate'),
+            permanentStorageDate: $date('permanentStorageDate'),
         );
     }
 }

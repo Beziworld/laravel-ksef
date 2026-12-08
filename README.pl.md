@@ -9,7 +9,7 @@ Klient KSeF 2.0 (Krajowy System e-Faktur) dla Laravela:
 - uwierzytelnianie tokenem KSeF (RSA-OAEP SHA-256) lub podpisem XAdES (certyfikat kwalifikowany albo certyfikat KSeF), z cache i odświeżaniem tokenów dostępowych
 - szyfrowane sesje interaktywne i wsadowe (AES-256-CBC), ze zbiorczym UPO
 - generator faktur FA(3) walidowany oficjalnym schematem XSD dołączonym do pakietu
-- status faktury, numer KSeF, UPO, pobieranie faktur (surowy XML albo sparsowany dokument FA(3)) i wyszukiwanie metadanych
+- status faktury, numer KSeF, UPO, pobieranie faktur (surowy XML albo sparsowany dokument FA(3)), wyszukiwanie metadanych i przyrostowe pobieranie faktur otrzymanych ze zdarzeniami
 - link weryfikacyjny KOD I do kodu QR na wizualizacji faktury oraz tryb offline z podpisanym certyfikatem linkiem KOD II
 
 [English documentation](README.md)
@@ -214,6 +214,34 @@ $document->paymentMethod;              // Fa3\PaymentMethod, z dueDate i bankAcc
 $document->corrected;                  // Fa3\CorrectedInvoice dla korekt (isCorrection())
 $document->value('fa:Fa/fa:OkresFa/fa:P_6_Od');   // dowolny inny element, "fa" to przestrzeń nazw FA(3)
 ```
+
+### Przyrostowe pobieranie faktur otrzymanych
+
+`ksef:fetch-invoices` pobiera faktury zapisane w KSeF od poprzedniego uruchomienia i dla każdej wysyła zdarzenie
+`InvoiceReceived`. Wyszukuje po dacie trwałego zapisu ograniczonej do znacznika HWM (high water mark), poniżej którego
+KSeF gwarantuje kompletność listy, a pozycję zapisuje w cache po każdej fakturze:
+
+```php
+// routes/console.php
+Schedule::command('ksef:fetch-invoices --limit=50')->everyFifteenMinutes()->withoutOverlapping();
+
+// listener
+use Beziworld\Ksef\Events\InvoiceReceived;
+
+Event::listen(function (InvoiceReceived $event): void {
+    PurchaseInvoice::firstOrCreate(
+        ['ksef_number' => $event->metadata->ksefNumber],   // deduplikacja: faktura może przyjść dwa razy
+        ['xml' => $event->xml, 'gross' => $event->document()->grossTotal],
+    );
+});
+```
+
+Opcje: `--subject=Subject1` czyta faktury wystawione (domyślnie `Subject2`, otrzymane), `--since=2026-11-01` nadpisuje
+zapisaną pozycję, `--reset` ją kasuje, `--limit` ogranicza liczbę pobrań. Pierwsze uruchomienie czyta ostatnie 30 dni.
+KSeF pozwala na 20 zapytań o metadane i 64 pobrania faktur na godzinę; po HTTP 429 komenda kończy pracę, zachowuje
+pozycję, a kolejne uruchomienie kontynuuje. Ta sama logika jest dostępna jako
+`app(Beziworld\Ksef\InvoiceSync::class)->fetch()`. Przy bardzo dużych wolumenach KSeF zaleca eksport faktur, którego
+pakiet nie obsługuje.
 
 ## Kod QR (KOD I)
 

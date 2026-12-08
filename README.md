@@ -9,7 +9,7 @@ KSeF 2.0 (Krajowy System e-Faktur, the Polish National e-Invoicing System) clien
 - authentication with a KSeF token (RSA-OAEP SHA-256) or a XAdES-signed request (qualified or KSeF certificate), with cached and refreshed access tokens
 - encrypted interactive and batch sessions (AES-256-CBC), with collective UPO
 - a fluent FA(3) invoice builder that validates against the official XSD shipped with the package
-- invoice status, KSeF number, UPO, invoice download (raw XML or parsed FA(3) document) and metadata queries
+- invoice status, KSeF number, UPO, invoice download (raw XML or parsed FA(3) document), metadata queries and incremental download of received invoices with events
 - the KOD I verification link for the QR code printed on invoice visualisations, and offline invoicing with the certificate-signed KOD II link
 
 [Polska wersja dokumentacji](README.pl.md)
@@ -214,6 +214,33 @@ $document->paymentMethod;              // Fa3\PaymentMethod, with dueDate and ba
 $document->corrected;                  // Fa3\CorrectedInvoice for corrections (isCorrection())
 $document->value('fa:Fa/fa:OkresFa/fa:P_6_Od');   // any other element, "fa" is the FA(3) namespace
 ```
+
+### Incremental download of received invoices
+
+`ksef:fetch-invoices` downloads the invoices stored in KSeF since the previous run and dispatches an
+`InvoiceReceived` event for each. It queries by the permanent storage date restricted to the high water mark (HWM),
+below which KSeF guarantees the list is complete, and keeps the position in the cache after every invoice:
+
+```php
+// routes/console.php
+Schedule::command('ksef:fetch-invoices --limit=50')->everyFifteenMinutes()->withoutOverlapping();
+
+// a listener
+use Beziworld\Ksef\Events\InvoiceReceived;
+
+Event::listen(function (InvoiceReceived $event): void {
+    PurchaseInvoice::firstOrCreate(
+        ['ksef_number' => $event->metadata->ksefNumber],   // deduplicate: an invoice can arrive twice
+        ['xml' => $event->xml, 'gross' => $event->document()->grossTotal],
+    );
+});
+```
+
+Options: `--subject=Subject1` reads issued invoices (default `Subject2`, received), `--since=2026-11-01` overrides the
+stored position, `--reset` forgets it, `--limit` caps the downloads. The first run reads the last 30 days. KSeF allows
+20 metadata queries and 64 downloads per hour; after HTTP 429 the command stops, keeps the position and the next run
+continues. The same logic is available as `app(Beziworld\Ksef\InvoiceSync::class)->fetch()`. For very large volumes
+KSeF recommends invoice exports, which this package does not implement.
 
 ## QR code (KOD I)
 

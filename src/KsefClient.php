@@ -335,6 +335,8 @@ final class KsefClient
      * @param 'Subject1'|'Subject2'|'Subject3'|'SubjectAuthorized' $subjectType
      * @param 'Issue'|'Invoicing'|'PermanentStorage' $dateType
      * @param array<string, mixed> $filters Additional query filters, e.g. ['currencyCodes' => ['EUR']].
+     * @param bool $restrictToPermanentStorageHwmDate Limits a PermanentStorage query to the high water mark,
+     *        below which the result is complete and final (incremental synchronisation).
      */
     public function queryInvoices(
         string $subjectType,
@@ -344,6 +346,7 @@ final class KsefClient
         int $pageOffset = 0,
         int $pageSize = 100,
         array $filters = [],
+        bool $restrictToPermanentStorageHwmDate = false,
     ): InvoicePage {
         $query = http_build_query(['sortOrder' => 'Asc', 'pageOffset' => max(0, $pageOffset), 'pageSize' => min(250, max(10, $pageSize))]);
 
@@ -353,7 +356,7 @@ final class KsefClient
                 'dateType' => $dateType,
                 'from' => CarbonImmutable::parse($from)->toIso8601String(),
                 'to' => CarbonImmutable::parse($to)->toIso8601String(),
-            ],
+            ] + ($restrictToPermanentStorageHwmDate ? ['restrictToPermanentStorageHwmDate' => true] : []),
         ] + $filters)));
     }
 

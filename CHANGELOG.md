@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Offline invoicing: `issueOffline()` with the certificate-signed KOD II link (`certificateVerificationUrl()`), `sendOffline()`, the `offline` flag of `send()` and `sendInvoice()`, and technical corrections with `hashOfCorrectedInvoice`.
 - Batch sessions: `sendBatch()` (ZIP, parts of up to 100 MB, AES-256 encryption, upload), `session()`, `waitForSession()`, `sessionInvoices()` and the collective `sessionUpo()`.
 - Read-only FA(3) parsing: `InvoiceDocument::fromXml()` and `invoiceDocument()`; `invoice()` still returns the XML string.
+- Incremental download with the permanent storage high water mark: `InvoiceSync`, the `ksef:fetch-invoices` command and the `InvoiceReceived` event; `queryInvoices()` accepts `restrictToPermanentStorageHwmDate`, metadata carries `acquisitionDate` and `permanentStorageDate`.
 
 ## [1.0.0] - 2026-11-04
 
