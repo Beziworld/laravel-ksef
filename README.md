@@ -9,7 +9,7 @@ KSeF 2.0 (Krajowy System e-Faktur, the Polish National e-Invoicing System) clien
 - authentication with a KSeF token (RSA-OAEP SHA-256) or a XAdES-signed request (qualified or KSeF certificate), with cached and refreshed access tokens
 - encrypted interactive and batch sessions (AES-256-CBC), with collective UPO
 - a fluent FA(3) invoice builder that validates against the official XSD shipped with the package
-- invoice status, KSeF number, UPO, invoice download and metadata queries
+- invoice status, KSeF number, UPO, invoice download (raw XML or parsed FA(3) document) and metadata queries
 - the KOD I verification link for the QR code printed on invoice visualisations, and offline invoicing with the certificate-signed KOD II link
 
 [Polska wersja dokumentacji](README.pl.md)
@@ -192,6 +192,28 @@ foreach ($page->invoices as $meta) {
 
 `InvoicePage::$hasMore` tells whether to ask for the next page (`pageOffset`); `isTruncated` means KSeF reached its
 result limit, so narrow the date range.
+
+### Reading FA(3) invoices
+
+`Ksef::invoice()` returns the XML exactly as stored in KSeF. `Ksef::invoiceDocument()` downloads and parses it into
+a read-only `InvoiceDocument`; `InvoiceDocument::fromXml()` parses XML from any other source:
+
+```php
+use Beziworld\Ksef\Fa3\InvoiceDocument;
+
+$document = Ksef::invoiceDocument($meta->ksefNumber);   // or InvoiceDocument::fromXml($xml, $ksefNumber)
+
+$document->number;                     // P_2
+$document->issueDate;                  // CarbonImmutable
+$document->seller->identifier;         // NIP; seller and buyer are Fa3\Party objects
+$document->buyer->name;
+$document->grossTotal;                 // P_15
+$document->totals;                     // ['P_13_1' => 43.6, 'P_14_1' => 10.03, ...]
+$document->lines[0]->vatRate;          // Fa3\VatRate, also name, quantity, unitNetPrice, netValue, ...
+$document->paymentMethod;              // Fa3\PaymentMethod, with dueDate and bankAccount
+$document->corrected;                  // Fa3\CorrectedInvoice for corrections (isCorrection())
+$document->value('fa:Fa/fa:OkresFa/fa:P_6_Od');   // any other element, "fa" is the FA(3) namespace
+```
 
 ## QR code (KOD I)
 

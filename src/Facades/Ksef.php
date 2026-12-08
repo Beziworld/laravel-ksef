@@ -22,6 +22,7 @@ use Illuminate\Support\Facades\Facade;
  * @method static \Beziworld\Ksef\Data\InvoiceStatus waitForInvoice(\Beziworld\Ksef\Data\SubmittedInvoice $invoice)
  * @method static string upo(\Beziworld\Ksef\Data\SubmittedInvoice $invoice)
  * @method static string invoice(string $ksefNumber)
+ * @method static \Beziworld\Ksef\Fa3\InvoiceDocument invoiceDocument(string $ksefNumber)
  * @method static \Beziworld\Ksef\Data\InvoicePage queryInvoices(string $subjectType, \DateTimeInterface|string $from, \DateTimeInterface|string $to, string $dateType = 'Invoicing', int $pageOffset = 0, int $pageSize = 100, array<string, mixed> $filters = [])
  * @method static string verificationUrl(\Beziworld\Ksef\Fa3\Invoice|string $invoice)
  * @method static string certificateVerificationUrl(\Beziworld\Ksef\Fa3\Invoice|string $invoice, ?\Beziworld\Ksef\Support\OfflineCertificate $certificate = null)

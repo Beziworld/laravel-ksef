@@ -19,6 +19,7 @@ use Beziworld\Ksef\Exceptions\AuthenticationException;
 use Beziworld\Ksef\Exceptions\InvalidConfiguration;
 use Beziworld\Ksef\Exceptions\KsefException;
 use Beziworld\Ksef\Fa3\Invoice;
+use Beziworld\Ksef\Fa3\InvoiceDocument;
 use Beziworld\Ksef\Support\AuthTokenRequest;
 use Beziworld\Ksef\Support\BatchPackage;
 use Beziworld\Ksef\Support\Crypto;
@@ -318,6 +319,14 @@ final class KsefClient
     public function invoice(string $ksefNumber): string
     {
         return $this->ensureSuccessful(fn(): Response => $this->authorized()->accept('application/xml')->get('/invoices/ksef/' . rawurlencode($ksefNumber)))->body();
+    }
+
+    /**
+     * Downloads an invoice by its KSeF number and parses it into a read-only FA(3) document.
+     */
+    public function invoiceDocument(string $ksefNumber): InvoiceDocument
+    {
+        return InvoiceDocument::fromXml($this->invoice($ksefNumber), $ksefNumber);
     }
 
     /**

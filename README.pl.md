@@ -9,7 +9,7 @@ Klient KSeF 2.0 (Krajowy System e-Faktur) dla Laravela:
 - uwierzytelnianie tokenem KSeF (RSA-OAEP SHA-256) lub podpisem XAdES (certyfikat kwalifikowany albo certyfikat KSeF), z cache i odświeżaniem tokenów dostępowych
 - szyfrowane sesje interaktywne i wsadowe (AES-256-CBC), ze zbiorczym UPO
 - generator faktur FA(3) walidowany oficjalnym schematem XSD dołączonym do pakietu
-- status faktury, numer KSeF, UPO, pobieranie faktur i wyszukiwanie metadanych
+- status faktury, numer KSeF, UPO, pobieranie faktur (surowy XML albo sparsowany dokument FA(3)) i wyszukiwanie metadanych
 - link weryfikacyjny KOD I do kodu QR na wizualizacji faktury oraz tryb offline z podpisanym certyfikatem linkiem KOD II
 
 [English documentation](README.md)
@@ -192,6 +192,28 @@ foreach ($page->invoices as $meta) {
 
 `InvoicePage::$hasMore` mówi, czy pobrać kolejną stronę (`pageOffset`); `isTruncated` oznacza limit wyników KSeF,
 więc zawęź zakres dat.
+
+### Odczyt faktur FA(3)
+
+`Ksef::invoice()` zwraca XML dokładnie w postaci zapisanej w KSeF. `Ksef::invoiceDocument()` pobiera go i zamienia na
+obiekt `InvoiceDocument` tylko do odczytu; `InvoiceDocument::fromXml()` parsuje XML z dowolnego innego źródła:
+
+```php
+use Beziworld\Ksef\Fa3\InvoiceDocument;
+
+$document = Ksef::invoiceDocument($meta->ksefNumber);   // albo InvoiceDocument::fromXml($xml, $ksefNumber)
+
+$document->number;                     // P_2
+$document->issueDate;                  // CarbonImmutable
+$document->seller->identifier;         // NIP; sprzedawca i nabywca to obiekty Fa3\Party
+$document->buyer->name;
+$document->grossTotal;                 // P_15
+$document->totals;                     // ['P_13_1' => 43.6, 'P_14_1' => 10.03, ...]
+$document->lines[0]->vatRate;          // Fa3\VatRate, a także name, quantity, unitNetPrice, netValue, ...
+$document->paymentMethod;              // Fa3\PaymentMethod, z dueDate i bankAccount
+$document->corrected;                  // Fa3\CorrectedInvoice dla korekt (isCorrection())
+$document->value('fa:Fa/fa:OkresFa/fa:P_6_Od');   // dowolny inny element, "fa" to przestrzeń nazw FA(3)
+```
 
 ## Kod QR (KOD I)
 

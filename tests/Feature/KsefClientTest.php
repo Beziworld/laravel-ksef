@@ -342,3 +342,19 @@ it('forgets the cached tokens', function (): void {
         ->and(Ksef::accessToken())->toBe('access-jwt');
     Http::assertSentCount(10);
 });
+
+it('downloads an invoice as a parsed FA(3) document', function (): void {
+    $xml = sampleInvoice()->toXml();
+
+    Http::fake(authFakes() + [
+        API . '/invoices/ksef/5261040828-20261104-0100A0B0C0D0-AB' => Http::response($xml, 200, ['Content-Type' => 'application/xml']),
+    ]);
+
+    $document = Ksef::invoiceDocument('5261040828-20261104-0100A0B0C0D0-AB');
+
+    expect($document->ksefNumber)->toBe('5261040828-20261104-0100A0B0C0D0-AB')
+        ->and($document->number)->toBe('FV/1/11/2026')
+        ->and($document->seller->identifier)->toBe(TestCase::SELLER_NIP)
+        ->and($document->grossTotal)->toBe(123.0)
+        ->and($document->xml)->toBe($xml);
+});
