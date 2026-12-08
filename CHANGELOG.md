@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-08
+
 ### Fixed
 
 - An unreadable offline certificate now raises `InvalidConfiguration` instead of a `ValueError` on systems with the sodium extension.
