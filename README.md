@@ -288,6 +288,27 @@ The package does not compute submission deadlines: offline24 and unavailability 
 day (after the issue date or after the unavailability ends), emergency invoices within 7 working days after the
 emergency ends. A total failure needs no QR codes and no submission.
 
+## Permissions
+
+The basic operations on permissions of natural persons in the current context (grants and revocations are
+asynchronous and return an operation reference):
+
+```php
+$reference = Ksef::grantPersonPermissions('Pesel', '15062788702', ['InvoiceRead', 'InvoiceWrite'], 'Accounting office', 'Adam', 'Abacki');
+Ksef::permissionOperation($reference)->isSuccessful();   // 100 accepted, 200 done, 4xx/5xx failed
+
+$page = Ksef::queryPersonPermissions(filters: ['permissionState' => 'Active']);   // PermissionPage, $page->hasMore
+foreach ($page->permissions as $permission) {
+    $permission->permissionScope;          // InvoiceRead, InvoiceWrite, Introspection, CredentialsRead, ...
+    $permission->authorizedIdentifier;
+}
+
+Ksef::revokePermission($permission->id);
+```
+
+Persons identified by a certificate fingerprint need explicit `subjectDetails`. Permissions of entities, subunits,
+EU entities and authorisations (self-billing, tax representatives) are not covered by the package.
+
 ## Errors
 
 | Exception | When |

@@ -289,6 +289,28 @@ Pakiet nie wylicza terminów wysyłki: faktury offline24 i z okresu niedostępno
 następnego dnia roboczego (po dniu wystawienia albo po zakończeniu niedostępności), a faktury z trybu awaryjnego
 w ciągu 7 dni roboczych od zakończenia awarii. Przy awarii całkowitej nie ma kodów QR ani wysyłki.
 
+## Uprawnienia
+
+Podstawowe operacje na uprawnieniach osób fizycznych w bieżącym kontekście (nadanie i odebranie są asynchroniczne
+i zwracają numer referencyjny operacji):
+
+```php
+$reference = Ksef::grantPersonPermissions('Pesel', '15062788702', ['InvoiceRead', 'InvoiceWrite'], 'Biuro rachunkowe', 'Adam', 'Abacki');
+Ksef::permissionOperation($reference)->isSuccessful();   // 100 przyjęta, 200 wykonana, 4xx/5xx błąd
+
+$page = Ksef::queryPersonPermissions(filters: ['permissionState' => 'Active']);   // PermissionPage, $page->hasMore
+foreach ($page->permissions as $permission) {
+    $permission->permissionScope;          // InvoiceRead, InvoiceWrite, Introspection, CredentialsRead, ...
+    $permission->authorizedIdentifier;
+}
+
+Ksef::revokePermission($permission->id);
+```
+
+Osoby identyfikowane odciskiem certyfikatu wymagają jawnego `subjectDetails`. Uprawnienia podmiotów, jednostek
+podrzędnych, podmiotów unijnych i uprawnienia podmiotowe (samofakturowanie, przedstawiciel podatkowy) nie są
+obsługiwane przez pakiet.
+
 ## Błędy
 
 | Wyjątek | Kiedy |

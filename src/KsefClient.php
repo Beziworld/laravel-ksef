@@ -10,6 +10,8 @@ use Beziworld\Ksef\Data\InvoicePage;
 use Beziworld\Ksef\Data\InvoiceStatus;
 use Beziworld\Ksef\Data\OfflineInvoice;
 use Beziworld\Ksef\Data\OnlineSession;
+use Beziworld\Ksef\Data\PermissionOperationStatus;
+use Beziworld\Ksef\Data\PermissionPage;
 use Beziworld\Ksef\Data\SessionInvoice;
 use Beziworld\Ksef\Data\SessionStatus;
 use Beziworld\Ksef\Data\SubmittedInvoice;
@@ -433,6 +435,82 @@ final class KsefClient
     public function sendOffline(OfflineInvoice|string $invoice): InvoiceStatus
     {
         return $this->send($invoice instanceof OfflineInvoice ? $invoice->xml : $invoice, offline: true);
+    }
+
+    /**
+     * Grants a natural person permissions in the current context; KSeF processes the grant asynchronously.
+     *
+     * Without $subjectDetails the person is described by the first and last
+     * name (PersonByIdentifier, for NIP and PESEL). A person identified by a
+     * certificate fingerprint needs explicit details, e.g.
+     * ['subjectDetailsType' => 'PersonByFingerprintWithIdentifier', 'personByFpWithId' => [...]].
+     *
+     * @param 'Nip'|'Pesel'|'Fingerprint' $identifierType
+     * @param list<string> $permissions E.g. InvoiceRead, InvoiceWrite, Introspection, CredentialsRead, CredentialsManage.
+     * @param array<string, mixed>|null $subjectDetails
+     * @return string Reference number of the operation, see permissionOperation().
+     */
+    public function grantPersonPermissions(
+        string $identifierType,
+        string $identifier,
+        array $permissions,
+        string $description,
+        ?string $firstName = null,
+        ?string $lastName = null,
+        ?array $subjectDetails = null,
+    ): string {
+        if ($subjectDetails === null && ($firstName === null || $lastName === null)) {
+            throw new KsefException('Granting permissions requires the first and last name of the person, or explicit subject details.');
+        }
+
+        $data = $this->json(fn(): Response => $this->authorized()->post('/permissions/persons/grants', [
+            'subjectIdentifier' => ['type' => $identifierType, 'value' => $identifier],
+            'permissions' => array_values(array_unique($permissions)),
+            'description' => $description,
+            'subjectDetails' => $subjectDetails ?? [
+                'subjectDetailsType' => 'PersonByIdentifier',
+                'personById' => ['firstName' => $firstName, 'lastName' => $lastName],
+            ],
+        ]));
+
+        return self::string($data, 'referenceNumber') ?? throw new KsefException('KSeF returned no operation reference number.');
+    }
+
+    /**
+     * Revokes a permission by the identifier from queryPersonPermissions(); KSeF processes it asynchronously.
+     *
+     * @return string Reference number of the operation, see permissionOperation().
+     */
+    public function revokePermission(string $permissionId): string
+    {
+        $data = $this->json(fn(): Response => $this->authorized()->delete('/permissions/common/grants/' . rawurlencode($permissionId)));
+
+        return self::string($data, 'referenceNumber') ?? throw new KsefException('KSeF returned no operation reference number.');
+    }
+
+    /**
+     * Lists permissions of natural persons in the current context.
+     *
+     * @param 'PermissionsGrantedInCurrentContext'|'PermissionsInCurrentContext' $queryType
+     * @param array<string, mixed> $filters E.g. ['permissionTypes' => ['InvoiceRead'], 'permissionState' => 'Active'].
+     */
+    public function queryPersonPermissions(
+        string $queryType = 'PermissionsGrantedInCurrentContext',
+        array $filters = [],
+        int $pageOffset = 0,
+        int $pageSize = 100,
+    ): PermissionPage {
+        $query = http_build_query(['pageOffset' => max(0, $pageOffset), 'pageSize' => min(100, max(10, $pageSize))]);
+
+        return PermissionPage::fromArray($this->json(fn(): Response => $this->authorized()->post('/permissions/query/persons/grants?' . $query, ['queryType' => $queryType] + $filters)));
+    }
+
+    /**
+     * Status of a permission grant or revocation (kept by KSeF for 30 days).
+     */
+    public function permissionOperation(string $referenceNumber): PermissionOperationStatus
+    {
+        return PermissionOperationStatus::fromArray($this->json(fn(): Response => $this->authorized()->get('/permissions/operations/' . rawurlencode($referenceNumber))));
     }
 
     /**
