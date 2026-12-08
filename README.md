@@ -10,7 +10,7 @@ KSeF 2.0 (Krajowy System e-Faktur, the Polish National e-Invoicing System) clien
 - encrypted interactive sessions (AES-256-CBC)
 - a fluent FA(3) invoice builder that validates against the official XSD shipped with the package
 - invoice status, KSeF number, UPO, invoice download and metadata queries
-- the KOD I verification link for the QR code printed on invoice visualisations
+- the KOD I verification link for the QR code printed on invoice visualisations, and offline invoicing with the certificate-signed KOD II link
 
 [Polska wersja dokumentacji](README.pl.md)
 
@@ -178,6 +178,40 @@ $url = Ksef::verificationUrl($xml);
 
 Pass exactly the XML that was sent to KSeF: the link contains its SHA-256 hash. Render the QR code with any library
 (for example `simplesoftwareio/simple-qrcode`) and print the KSeF number below it.
+
+## Offline mode (KOD II)
+
+When an invoice is issued outside KSeF (offline24 by choice, during an announced KSeF unavailability or an emergency),
+the buyer receives it with two QR codes and the invoice is submitted later. KOD II is a link signed with a KSeF
+certificate of the **Offline** type (an Authentication certificate must not be used):
+
+```dotenv
+KSEF_OFFLINE_CERTIFICATE_PATH=/secure/ksef-offline.p12   # or a PEM certificate with KSEF_OFFLINE_CERTIFICATE_KEY
+KSEF_OFFLINE_CERTIFICATE_PASSWORD=secret
+```
+
+```php
+use Beziworld\Ksef\Data\OfflineInvoice;
+use Beziworld\Ksef\Enums\OfflineMode;
+
+$offline = Ksef::issueOffline($invoice, OfflineMode::Offline24);
+
+$offline->xml;              // store it unchanged: both links contain its hash
+$offline->verificationUrl;  // KOD I, print the label OfflineInvoice::LABEL_OFFLINE ("OFFLINE")
+$offline->certificateUrl;   // KOD II, print the label OfflineInvoice::LABEL_CERTIFICATE ("CERTYFIKAT")
+
+// Later, within the deadline of the mode:
+$status = Ksef::sendOffline($offline);   // or Ksef::sendOffline($storedXml)
+$status->ksefNumber;
+```
+
+`Ksef::send($xml, offline: true)` and `Ksef::sendInvoice($session, $xml, offline: true)` mark any invoice as issued
+offline. A rejected offline invoice is replaced with a technical correction sent with
+`Ksef::sendInvoice($session, $fixedXml, hashOfCorrectedInvoice: $rejectedOffline->hash)`.
+
+The package does not compute submission deadlines: offline24 and unavailability invoices are due by the next working
+day (after the issue date or after the unavailability ends), emergency invoices within 7 working days after the
+emergency ends. A total failure needs no QR codes and no submission.
 
 ## Errors
 

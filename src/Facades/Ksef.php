@@ -8,9 +8,9 @@ use Beziworld\Ksef\KsefClient;
 use Illuminate\Support\Facades\Facade;
 
 /**
- * @method static \Beziworld\Ksef\Data\InvoiceStatus send(\Beziworld\Ksef\Fa3\Invoice|string $invoice)
+ * @method static \Beziworld\Ksef\Data\InvoiceStatus send(\Beziworld\Ksef\Fa3\Invoice|string $invoice, bool $offline = false)
  * @method static \Beziworld\Ksef\Data\OnlineSession openSession()
- * @method static \Beziworld\Ksef\Data\SubmittedInvoice sendInvoice(\Beziworld\Ksef\Data\OnlineSession $session, \Beziworld\Ksef\Fa3\Invoice|string $invoice)
+ * @method static \Beziworld\Ksef\Data\SubmittedInvoice sendInvoice(\Beziworld\Ksef\Data\OnlineSession $session, \Beziworld\Ksef\Fa3\Invoice|string $invoice, bool $offline = false, ?string $hashOfCorrectedInvoice = null)
  * @method static void closeSession(\Beziworld\Ksef\Data\OnlineSession|string $session)
  * @method static array<array-key, mixed> sessionStatus(string $sessionReference)
  * @method static \Beziworld\Ksef\Data\InvoiceStatus invoiceStatus(\Beziworld\Ksef\Data\SubmittedInvoice $invoice)
@@ -19,6 +19,9 @@ use Illuminate\Support\Facades\Facade;
  * @method static string invoice(string $ksefNumber)
  * @method static \Beziworld\Ksef\Data\InvoicePage queryInvoices(string $subjectType, \DateTimeInterface|string $from, \DateTimeInterface|string $to, string $dateType = 'Invoicing', int $pageOffset = 0, int $pageSize = 100, array<string, mixed> $filters = [])
  * @method static string verificationUrl(\Beziworld\Ksef\Fa3\Invoice|string $invoice)
+ * @method static string certificateVerificationUrl(\Beziworld\Ksef\Fa3\Invoice|string $invoice, ?\Beziworld\Ksef\Support\OfflineCertificate $certificate = null)
+ * @method static \Beziworld\Ksef\Data\OfflineInvoice issueOffline(\Beziworld\Ksef\Fa3\Invoice|string $invoice, \Beziworld\Ksef\Enums\OfflineMode $mode = \Beziworld\Ksef\Enums\OfflineMode::Offline24, ?\Beziworld\Ksef\Support\OfflineCertificate $certificate = null)
+ * @method static \Beziworld\Ksef\Data\InvoiceStatus sendOffline(\Beziworld\Ksef\Data\OfflineInvoice|string $invoice)
  * @method static string accessToken()
  * @method static \Beziworld\Ksef\Data\AccessTokens authenticate()
  * @method static array{challenge: string, timestampMs: string} challenge()

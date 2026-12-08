@@ -7,8 +7,10 @@ namespace Beziworld\Ksef;
 use Beziworld\Ksef\Data\AccessTokens;
 use Beziworld\Ksef\Data\InvoicePage;
 use Beziworld\Ksef\Data\InvoiceStatus;
+use Beziworld\Ksef\Data\OfflineInvoice;
 use Beziworld\Ksef\Data\OnlineSession;
 use Beziworld\Ksef\Data\SubmittedInvoice;
+use Beziworld\Ksef\Enums\OfflineMode;
 use Beziworld\Ksef\Exceptions\ApiException;
 use Beziworld\Ksef\Exceptions\AuthenticationException;
 use Beziworld\Ksef\Exceptions\InvalidConfiguration;
@@ -16,6 +18,7 @@ use Beziworld\Ksef\Exceptions\KsefException;
 use Beziworld\Ksef\Fa3\Invoice;
 use Beziworld\Ksef\Support\AuthTokenRequest;
 use Beziworld\Ksef\Support\Crypto;
+use Beziworld\Ksef\Support\OfflineCertificate;
 use Beziworld\Ksef\Support\XadesSigner;
 use Carbon\CarbonImmutable;
 use Closure;
@@ -50,6 +53,8 @@ final class KsefClient
 
     private ?AccessTokens $tokens = null;
 
+    private ?OfflineCertificate $offlineCertificate = null;
+
     public function __construct(
         private readonly KsefConfig $config,
         private readonly HttpFactory $http,
@@ -66,12 +71,12 @@ final class KsefClient
      *
      * The returned status carries the KSeF number when the invoice was accepted.
      */
-    public function send(Invoice|string $invoice): InvoiceStatus
+    public function send(Invoice|string $invoice, bool $offline = false): InvoiceStatus
     {
         $session = $this->openSession();
 
         try {
-            $submitted = $this->sendInvoice($session, $invoice);
+            $submitted = $this->sendInvoice($session, $invoice, $offline);
         } finally {
             $this->closeSession($session);
         }
@@ -101,19 +106,32 @@ final class KsefClient
 
     /**
      * Encrypts and sends an invoice in an open session; processing continues asynchronously.
+     *
+     * @param bool $offline Marks an invoice issued in offline mode (offline24, unavailability or emergency).
+     * @param string|null $hashOfCorrectedInvoice Base64 SHA-256 of a rejected offline invoice that this
+     *        document technically corrects; implies offline mode.
      */
-    public function sendInvoice(OnlineSession $session, Invoice|string $invoice): SubmittedInvoice
+    public function sendInvoice(OnlineSession $session, Invoice|string $invoice, bool $offline = false, ?string $hashOfCorrectedInvoice = null): SubmittedInvoice
     {
         $xml = $invoice instanceof Invoice ? $invoice->toXml($this->config->systemInfo) : $invoice;
         $encrypted = Crypto::aesEncrypt($xml, $session->symmetricKey, $session->initializationVector);
-
-        $data = $this->json(fn(): Response => $this->authorized()->post('/sessions/online/' . rawurlencode($session->referenceNumber) . '/invoices', [
+        $payload = [
             'invoiceHash' => Crypto::sha256($xml),
             'invoiceSize' => strlen($xml),
             'encryptedInvoiceHash' => Crypto::sha256($encrypted),
             'encryptedInvoiceSize' => strlen($encrypted),
             'encryptedInvoiceContent' => base64_encode($encrypted),
-        ]));
+        ];
+
+        if ($offline || $hashOfCorrectedInvoice !== null) {
+            $payload['offlineMode'] = true;
+        }
+
+        if ($hashOfCorrectedInvoice !== null) {
+            $payload['hashOfCorrectedInvoice'] = $hashOfCorrectedInvoice;
+        }
+
+        $data = $this->json(fn(): Response => $this->authorized()->post('/sessions/online/' . rawurlencode($session->referenceNumber) . '/invoices', $payload));
 
         return new SubmittedInvoice(
             $session->referenceNumber,
@@ -220,6 +238,64 @@ final class KsefClient
             CarbonImmutable::parse($issueDate)->format('d-m-Y'),
             Crypto::base64Url(hash('sha256', $xml, true)),
         );
+    }
+
+    /**
+     * Certificate link encoded in the second QR code (KOD II) of an invoice issued in offline mode.
+     *
+     * The link identifies the configured context (NIP), the seller, the KSeF
+     * Offline certificate and the invoice hash, and is signed with the
+     * certificate's private key.
+     *
+     * @param OfflineCertificate|null $certificate Defaults to the "offline_certificate" configuration.
+     */
+    public function certificateVerificationUrl(Invoice|string $invoice, ?OfflineCertificate $certificate = null): string
+    {
+        $xml = $invoice instanceof Invoice ? $invoice->toXml($this->config->systemInfo) : $invoice;
+        $certificate ??= $this->offlineCertificate();
+        [$sellerNip] = self::sellerAndDate($xml);
+
+        $link = sprintf(
+            '%s/certificate/Nip/%s/%s/%s/%s',
+            $this->config->environment->qrUrl(),
+            $this->config->nip,
+            $sellerNip,
+            $certificate->serialNumber(),
+            Crypto::base64Url(hash('sha256', $xml, true)),
+        );
+
+        return $link . '/' . Crypto::base64Url($certificate->sign((string) preg_replace('#^https://#', '', $link)));
+    }
+
+    /**
+     * Prepares an invoice issued in offline mode: the final XML with both QR code links.
+     *
+     * Hand the document to the buyer with KOD I (label "OFFLINE") and KOD II
+     * (label "CERTYFIKAT"), keep the XML unchanged and submit it later with
+     * sendOffline() within the deadline of the mode.
+     */
+    public function issueOffline(Invoice|string $invoice, OfflineMode $mode = OfflineMode::Offline24, ?OfflineCertificate $certificate = null): OfflineInvoice
+    {
+        $xml = $invoice instanceof Invoice ? $invoice->toXml($this->config->systemInfo) : $invoice;
+        [$sellerNip, $issueDate] = self::sellerAndDate($xml);
+
+        return new OfflineInvoice(
+            xml: $xml,
+            hash: Crypto::sha256($xml),
+            sellerNip: $sellerNip,
+            issueDate: CarbonImmutable::parse($issueDate),
+            mode: $mode,
+            verificationUrl: $this->verificationUrl($xml),
+            certificateUrl: $this->certificateVerificationUrl($xml, $certificate),
+        );
+    }
+
+    /**
+     * Submits an invoice issued in offline mode and waits for its KSeF number.
+     */
+    public function sendOffline(OfflineInvoice|string $invoice): InvoiceStatus
+    {
+        return $this->send($invoice instanceof OfflineInvoice ? $invoice->xml : $invoice, offline: true);
     }
 
     /**
@@ -394,6 +470,15 @@ final class KsefClient
         $this->awaitAuthentication($reference, $authenticationToken);
 
         return AccessTokens::fromArray($this->json(fn(): Response => $this->request()->withToken($authenticationToken)->post('/auth/token/redeem')));
+    }
+
+    private function offlineCertificate(): OfflineCertificate
+    {
+        return $this->offlineCertificate ??= OfflineCertificate::load(
+            $this->config->offlineCertificatePath ?? throw InvalidConfiguration::missing('offline_certificate.path', 'KSEF_OFFLINE_CERTIFICATE_PATH'),
+            $this->config->offlineCertificateKey,
+            $this->config->offlineCertificatePassword,
+        );
     }
 
     private function xadesSigner(): XadesSigner

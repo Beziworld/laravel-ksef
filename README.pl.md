@@ -10,7 +10,7 @@ Klient KSeF 2.0 (Krajowy System e-Faktur) dla Laravela:
 - szyfrowane sesje interaktywne (AES-256-CBC)
 - generator faktur FA(3) walidowany oficjalnym schematem XSD dołączonym do pakietu
 - status faktury, numer KSeF, UPO, pobieranie faktur i wyszukiwanie metadanych
-- link weryfikacyjny KOD I do kodu QR na wizualizacji faktury
+- link weryfikacyjny KOD I do kodu QR na wizualizacji faktury oraz tryb offline z podpisanym certyfikatem linkiem KOD II
 
 [English documentation](README.md)
 
@@ -178,6 +178,40 @@ $url = Ksef::verificationUrl($xml);
 
 Przekaż dokładnie ten XML, który trafił do KSeF, bo link zawiera jego skrót SHA-256. Kod QR wygenerujesz dowolną
 biblioteką (np. `simplesoftwareio/simple-qrcode`), a pod nim umieść numer KSeF.
+
+## Tryb offline (KOD II)
+
+Gdy faktura powstaje poza KSeF (offline24 z wyboru podatnika, w czasie ogłoszonej niedostępności KSeF lub w trybie
+awaryjnym), nabywca otrzymuje ją z dwoma kodami QR, a do KSeF trafia później. KOD II to link podpisany certyfikatem
+KSeF typu **Offline** (certyfikatu typu Authentication nie wolno do tego używać):
+
+```dotenv
+KSEF_OFFLINE_CERTIFICATE_PATH=/secure/ksef-offline.p12   # albo certyfikat PEM razem z KSEF_OFFLINE_CERTIFICATE_KEY
+KSEF_OFFLINE_CERTIFICATE_PASSWORD=secret
+```
+
+```php
+use Beziworld\Ksef\Data\OfflineInvoice;
+use Beziworld\Ksef\Enums\OfflineMode;
+
+$offline = Ksef::issueOffline($invoice, OfflineMode::Offline24);
+
+$offline->xml;              // zapisz bez zmian: oba linki zawierają jego skrót
+$offline->verificationUrl;  // KOD I, z etykietą OfflineInvoice::LABEL_OFFLINE ("OFFLINE")
+$offline->certificateUrl;   // KOD II, z etykietą OfflineInvoice::LABEL_CERTIFICATE ("CERTYFIKAT")
+
+// Później, w terminie właściwym dla trybu:
+$status = Ksef::sendOffline($offline);   // albo Ksef::sendOffline($zapisanyXml)
+$status->ksefNumber;
+```
+
+`Ksef::send($xml, offline: true)` i `Ksef::sendInvoice($session, $xml, offline: true)` oznaczają dowolną fakturę jako
+wystawioną offline. Odrzuconą fakturę offline zastępuje korekta techniczna wysłana przez
+`Ksef::sendInvoice($session, $poprawionyXml, hashOfCorrectedInvoice: $odrzucona->hash)`.
+
+Pakiet nie wylicza terminów wysyłki: faktury offline24 i z okresu niedostępności trzeba przesłać najpóźniej
+następnego dnia roboczego (po dniu wystawienia albo po zakończeniu niedostępności), a faktury z trybu awaryjnego
+w ciągu 7 dni roboczych od zakończenia awarii. Przy awarii całkowitej nie ma kodów QR ani wysyłki.
 
 ## Błędy
 

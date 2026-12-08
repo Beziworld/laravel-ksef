@@ -34,6 +34,10 @@ final readonly class KsefConfig
         public ?string $certificatePassword = null,
         public string $subjectIdentifierType = 'certificateSubject',
         public bool $verifyCertificateChain = false,
+        public ?string $offlineCertificatePath = null,
+        public ?string $offlineCertificateKey = null,
+        #[\SensitiveParameter]
+        public ?string $offlineCertificatePassword = null,
     ) {}
 
     /**
@@ -50,6 +54,8 @@ final readonly class KsefConfig
         $polling = is_array($config['polling'] ?? null) ? $config['polling'] : [];
         /** @var array<string, mixed> $certificate */
         $certificate = is_array($config['certificate'] ?? null) ? $config['certificate'] : [];
+        /** @var array<string, mixed> $offline */
+        $offline = is_array($config['offline_certificate'] ?? null) ? $config['offline_certificate'] : [];
         $string = static fn(array $source, string $key): ?string => is_string($source[$key] ?? null) && trim($source[$key]) !== '' ? $source[$key] : null;
 
         $method = $string($config, 'auth_method');
@@ -80,6 +86,9 @@ final readonly class KsefConfig
             certificatePassword: is_string($certificate['password'] ?? null) ? $certificate['password'] : null,
             subjectIdentifierType: $subject,
             verifyCertificateChain: filter_var($certificate['verify_chain'] ?? false, FILTER_VALIDATE_BOOLEAN),
+            offlineCertificatePath: $string($offline, 'path'),
+            offlineCertificateKey: $string($offline, 'key'),
+            offlineCertificatePassword: is_string($offline['password'] ?? null) ? $offline['password'] : null,
         );
     }
 

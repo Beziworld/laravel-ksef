@@ -68,6 +68,24 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Offline invoicing (KOD II)
+    |--------------------------------------------------------------------------
+    |
+    | Invoices issued in offline mode carry a second QR code (KOD II) signed
+    | with a KSeF certificate of the Offline type. The values follow the same
+    | rules as the authentication certificate: a PKCS#12 bundle, or a PEM
+    | certificate with a PEM private key, as paths or as content.
+    |
+    */
+
+    'offline_certificate' => [
+        'path' => env('KSEF_OFFLINE_CERTIFICATE_PATH'),
+        'key' => env('KSEF_OFFLINE_CERTIFICATE_KEY'),
+        'password' => env('KSEF_OFFLINE_CERTIFICATE_PASSWORD'),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
     | Behaviour
     |--------------------------------------------------------------------------
     */
