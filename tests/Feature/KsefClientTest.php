@@ -86,6 +86,7 @@ it('authenticates with an encrypted KSeF token and caches the tokens', function 
 
         return $request['challenge'] === '20261104-CR-ABC'
             && $request['contextIdentifier'] === ['type' => 'Nip', 'value' => TestCase::SELLER_NIP]
+            && $request['publicKeyId'] === 'key-1'
             && rsaDecrypt((string) $request['encryptedToken']) === TestCase::TOKEN . '|1793786400000';
     });
     Http::assertSent(fn(Request $request): bool => $request->url() === API . '/auth/token/redeem' && $request->hasHeader('Authorization', 'Bearer auth-jwt'));
@@ -186,7 +187,8 @@ it('sends an invoice in an encrypted session and returns the KSeF number', funct
         ->and($status->ksefNumber)->toBe('5261040828-20261104-0100A0B0C0D0-AB')
         ->and($status->acquisitionDate?->format('Y-m-d'))->toBe('2026-11-04');
 
-    expect($captured['session']['formCode'])->toBe(['systemCode' => 'FA (3)', 'schemaVersion' => '1-0E', 'value' => 'FA']);
+    expect($captured['session']['formCode'])->toBe(['systemCode' => 'FA (3)', 'schemaVersion' => '1-0E', 'value' => 'FA'])
+        ->and($captured['session']['encryption']['publicKeyId'])->toBe('key-1');
 
     $key = rsaDecrypt($captured['session']['encryption']['encryptedSymmetricKey']);
     $iv = (string) base64_decode($captured['session']['encryption']['initializationVector'], true);

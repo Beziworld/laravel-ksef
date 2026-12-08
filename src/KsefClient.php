@@ -41,6 +41,11 @@ final class KsefClient
 
     public const string USAGE_SYMMETRIC_KEY = 'SymmetricKeyEncryption';
 
+    /**
+     * Form code of FA(3) invoices sent in interactive and batch sessions.
+     */
+    public const array FORM_CODE = ['systemCode' => 'FA (3)', 'schemaVersion' => '1-0E', 'value' => 'FA'];
+
     private ?AccessTokens $tokens = null;
 
     public function __construct(
@@ -79,14 +84,9 @@ final class KsefClient
     {
         $key = random_bytes(32);
         $iv = random_bytes(16);
-        $certificate = $this->certificate(self::USAGE_SYMMETRIC_KEY);
-
         $data = $this->json(fn(): Response => $this->authorized()->post('/sessions/online', [
-            'formCode' => ['systemCode' => 'FA (3)', 'schemaVersion' => '1-0E', 'value' => 'FA'],
-            'encryption' => [
-                'encryptedSymmetricKey' => base64_encode(Crypto::rsaEncrypt($certificate['certificate'], $key)),
-                'initializationVector' => base64_encode($iv),
-            ],
+            'formCode' => self::FORM_CODE,
+            'encryption' => $this->encryption($key, $iv),
         ]));
 
         return new OnlineSession(
@@ -258,7 +258,7 @@ final class KsefClient
             'challenge' => self::string($challenge, 'challenge') ?? throw new KsefException('KSeF returned no authentication challenge.'),
             'contextIdentifier' => ['type' => 'Nip', 'value' => $this->config->nip],
             'encryptedToken' => base64_encode(Crypto::rsaEncrypt($certificate['certificate'], $token . '|' . $timestampMs)),
-        ]));
+        ] + self::publicKeyId($certificate)));
 
         $reference = self::string($init, 'referenceNumber') ?? throw new KsefException('KSeF returned no authentication reference number.');
         $authenticationToken = is_array($init['authenticationToken'] ?? null) ? self::string($init['authenticationToken'], 'token') : null;
@@ -306,6 +306,32 @@ final class KsefClient
         }
 
         throw AuthenticationException::noCertificate($usage);
+    }
+
+    /**
+     * Encryption section of a session request: the symmetric key encrypted with the KSeF public key.
+     *
+     * @return array<string, string>
+     */
+    private function encryption(#[\SensitiveParameter] string $key, string $iv): array
+    {
+        $certificate = $this->certificate(self::USAGE_SYMMETRIC_KEY);
+
+        return [
+            'encryptedSymmetricKey' => base64_encode(Crypto::rsaEncrypt($certificate['certificate'], $key)),
+            'initializationVector' => base64_encode($iv),
+        ] + self::publicKeyId($certificate);
+    }
+
+    /**
+     * Identifier of the public key used for encryption, which lets KSeF pick the right key during a rotation.
+     *
+     * @param array{certificate: string, publicKeyId: ?string} $certificate
+     * @return array<string, string>
+     */
+    private static function publicKeyId(array $certificate): array
+    {
+        return $certificate['publicKeyId'] !== null ? ['publicKeyId' => $certificate['publicKeyId']] : [];
     }
 
     private function awaitAuthentication(string $reference, string $authenticationToken): void
