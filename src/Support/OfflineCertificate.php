@@ -57,7 +57,14 @@ final class OfflineCertificate
         }
 
         $x509 = new X509();
-        $loaded = $x509->loadX509($certificate);
+
+        try {
+            $loaded = $x509->loadX509($certificate);
+        } catch (Throwable) {
+            // Malformed input may raise a ValueError from the base64 decoder instead of returning false.
+            $loaded = false;
+        }
+
         $serial = is_array($loaded) ? ($loaded['tbsCertificate']['serialNumber'] ?? null) : null;
 
         if (! $serial instanceof BigInteger) {
