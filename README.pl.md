@@ -7,7 +7,7 @@
 Klient KSeF 2.0 (Krajowy System e-Faktur) dla Laravela:
 
 - uwierzytelnianie tokenem KSeF (RSA-OAEP SHA-256) lub podpisem XAdES (certyfikat kwalifikowany albo certyfikat KSeF), z cache i odświeżaniem tokenów dostępowych
-- szyfrowane sesje interaktywne (AES-256-CBC)
+- szyfrowane sesje interaktywne i wsadowe (AES-256-CBC), ze zbiorczym UPO
 - generator faktur FA(3) walidowany oficjalnym schematem XSD dołączonym do pakietu
 - status faktury, numer KSeF, UPO, pobieranie faktur i wyszukiwanie metadanych
 - link weryfikacyjny KOD I do kodu QR na wizualizacji faktury oraz tryb offline z podpisanym certyfikatem linkiem KOD II
@@ -153,6 +153,32 @@ foreach ($submitted as $item) {
 
 Zapisz `SubmittedInvoice::$sessionReferenceNumber` i `$invoiceReferenceNumber`, aby później odczytać status i UPO.
 Kody statusu: 100/150 w trakcie, 200 przyjęta (nadany numer KSeF), 440 duplikat, 450 błąd semantyki.
+
+## Sesje wsadowe
+
+Wiele faktur szybciej trafi do KSeF w jednej sesji wsadowej. Pakiet pakuje je do ZIP, dzieli archiwum na części po
+najwyżej 100 MB, szyfruje każdą część kluczem sesji, wysyła części (bez tokena dostępowego, zgodnie z wymaganiem KSeF)
+i zamyka sesję. KSeF przetwarza ją asynchronicznie:
+
+```php
+$batch = Ksef::sendBatch(['FV-1-11-2026' => $xml1, 'FV-2-11-2026' => $invoice2]); // klucze tekstowe nazywają pliki
+
+$status = Ksef::waitForSession($batch, attempts: 120);  // SessionStatus; przy dużych paczkach zwiększ liczbę prób
+$status->successfulInvoiceCount;
+$status->failedInvoiceCount;
+
+foreach (Ksef::sessionInvoices($batch) as $result) {
+    $result->invoiceFileName;      // FV-1-11-2026.xml
+    $result->ksefNumber;           // null, gdy faktura została odrzucona
+    $result->status->description;  // przyczyna odrzucenia
+}
+
+$upo = Ksef::sessionUpo($batch, $status->upoReferences[0]);  // zbiorcze UPO (XML)
+```
+
+`$batch->invoiceHashes` mapuje nazwy plików na skróty SHA-256 faktur. Paczka mieści najwyżej 50 części i 5 GB;
+większe zbiory trzeba podzielić na kilka sesji. Dla faktur wystawionych offline przekaż `offline: true`.
+`Ksef::session($reference)` odczytuje status dowolnej sesji interaktywnej lub wsadowej.
 
 ## Faktury otrzymane i pobieranie
 

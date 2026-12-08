@@ -5,10 +5,13 @@ declare(strict_types=1);
 namespace Beziworld\Ksef;
 
 use Beziworld\Ksef\Data\AccessTokens;
+use Beziworld\Ksef\Data\BatchSession;
 use Beziworld\Ksef\Data\InvoicePage;
 use Beziworld\Ksef\Data\InvoiceStatus;
 use Beziworld\Ksef\Data\OfflineInvoice;
 use Beziworld\Ksef\Data\OnlineSession;
+use Beziworld\Ksef\Data\SessionInvoice;
+use Beziworld\Ksef\Data\SessionStatus;
 use Beziworld\Ksef\Data\SubmittedInvoice;
 use Beziworld\Ksef\Enums\OfflineMode;
 use Beziworld\Ksef\Exceptions\ApiException;
@@ -17,6 +20,7 @@ use Beziworld\Ksef\Exceptions\InvalidConfiguration;
 use Beziworld\Ksef\Exceptions\KsefException;
 use Beziworld\Ksef\Fa3\Invoice;
 use Beziworld\Ksef\Support\AuthTokenRequest;
+use Beziworld\Ksef\Support\BatchPackage;
 use Beziworld\Ksef\Support\Crypto;
 use Beziworld\Ksef\Support\OfflineCertificate;
 use Beziworld\Ksef\Support\XadesSigner;
@@ -50,6 +54,11 @@ final class KsefClient
      * Form code of FA(3) invoices sent in interactive and batch sessions.
      */
     public const array FORM_CODE = ['systemCode' => 'FA (3)', 'schemaVersion' => '1-0E', 'value' => 'FA'];
+
+    /**
+     * Timeout in seconds for uploading one batch part; KSeF allows 20 minutes per part.
+     */
+    private const int PART_UPLOAD_TIMEOUT = 1200;
 
     private ?AccessTokens $tokens = null;
 
@@ -144,6 +153,122 @@ final class KsefClient
         $reference = $session instanceof OnlineSession ? $session->referenceNumber : $session;
 
         $this->ensureSuccessful(fn(): Response => $this->authorized()->post('/sessions/online/' . rawurlencode($reference) . '/close'));
+    }
+
+    /**
+     * Sends invoices in a batch session: zips, splits and encrypts them, uploads the parts and closes the session.
+     *
+     * Processing continues asynchronously; follow it with waitForSession(),
+     * then read the results with sessionInvoices() and the UPO with sessionUpo().
+     *
+     * @param BatchPackage|array<array-key, Invoice|string> $invoices Invoices or a prepared package; string keys name the files.
+     * @param bool $offline Marks invoices issued in offline mode.
+     */
+    public function sendBatch(BatchPackage|array $invoices, bool $offline = false): BatchSession
+    {
+        $package = $invoices instanceof BatchPackage
+            ? $invoices
+            : BatchPackage::create(array_map(fn(Invoice|string $invoice): string => $invoice instanceof Invoice ? $invoice->toXml($this->config->systemInfo) : $invoice, $invoices));
+
+        $payload = [
+            'formCode' => self::FORM_CODE,
+            'batchFile' => $package->batchFile(),
+            'encryption' => $this->encryption($package->symmetricKey, $package->initializationVector),
+        ];
+
+        if ($offline) {
+            $payload['offlineMode'] = true;
+        }
+
+        $data = $this->json(fn(): Response => $this->authorized()->post('/sessions/batch', $payload));
+        $reference = self::string($data, 'referenceNumber') ?? throw new KsefException('KSeF returned no batch session reference number.');
+        $requests = is_array($data['partUploadRequests'] ?? null) ? $data['partUploadRequests'] : [];
+
+        foreach ($package->parts as $part) {
+            $request = null;
+
+            foreach ($requests as $candidate) {
+                if (is_array($candidate) && (int) ($candidate['ordinalNumber'] ?? 0) === $part['ordinalNumber']) {
+                    $request = $candidate;
+                }
+            }
+
+            $this->uploadBatchPart($request ?? throw new KsefException(sprintf('KSeF returned no upload address for part %d.', $part['ordinalNumber'])), $part['content']);
+        }
+
+        $this->ensureSuccessful(fn(): Response => $this->authorized()->post('/sessions/batch/' . rawurlencode($reference) . '/close'));
+
+        return new BatchSession($reference, count($package->parts), $package->invoiceHashes);
+    }
+
+    /**
+     * Status of an interactive or batch session, with the invoice counters and the UPO references.
+     */
+    public function session(string $sessionReference): SessionStatus
+    {
+        return SessionStatus::fromArray($this->sessionStatus($sessionReference));
+    }
+
+    /**
+     * Polls the session status until KSeF finishes processing it.
+     *
+     * @param int|null $attempts Number of polls, the configured polling attempts by default.
+     * @throws ApiException When processing does not finish within the attempts.
+     */
+    public function waitForSession(BatchSession|string $session, ?int $attempts = null): SessionStatus
+    {
+        $reference = $session instanceof BatchSession ? $session->referenceNumber : $session;
+
+        for ($attempt = 1; $attempt <= max(1, $attempts ?? $this->config->pollAttempts); $attempt++) {
+            $status = $this->session($reference);
+
+            if (! $status->isProcessing()) {
+                return $status;
+            }
+
+            Sleep::usleep($this->config->pollIntervalMs * 1000);
+        }
+
+        throw ApiException::timeout('the session ' . $reference);
+    }
+
+    /**
+     * Invoices processed in a session with their KSeF numbers or rejection reasons.
+     *
+     * @return list<SessionInvoice>
+     */
+    public function sessionInvoices(BatchSession|string $session, int $pageSize = 100): array
+    {
+        $reference = $session instanceof BatchSession ? $session->referenceNumber : $session;
+        $invoices = [];
+        $continuation = null;
+
+        do {
+            $data = $this->json(fn(): Response => $this->authorized()
+                ->withHeaders($continuation !== null ? ['x-continuation-token' => $continuation] : [])
+                ->get('/sessions/' . rawurlencode($reference) . '/invoices', ['pageSize' => min(1000, max(10, $pageSize))]));
+
+            foreach (is_array($data['invoices'] ?? null) ? $data['invoices'] : [] as $invoice) {
+                if (is_array($invoice)) {
+                    $invoices[] = SessionInvoice::fromArray($invoice);
+                }
+            }
+
+            $continuation = self::string($data, 'continuationToken');
+        } while ($continuation !== null);
+
+        return $invoices;
+    }
+
+    /**
+     * Collective UPO of a processed session, as XML; the references come from SessionStatus::$upoReferences.
+     */
+    public function sessionUpo(BatchSession|string $session, string $upoReference): string
+    {
+        $reference = $session instanceof BatchSession ? $session->referenceNumber : $session;
+
+        return $this->ensureSuccessful(fn(): Response => $this->authorized()->accept('application/xml')
+            ->get('/sessions/' . rawurlencode($reference) . '/upo/' . rawurlencode($upoReference)))->body();
     }
 
     /**
@@ -470,6 +595,39 @@ final class KsefClient
         $this->awaitAuthentication($reference, $authenticationToken);
 
         return AccessTokens::fromArray($this->json(fn(): Response => $this->request()->withToken($authenticationToken)->post('/auth/token/redeem')));
+    }
+
+    /**
+     * Uploads one encrypted part to the address KSeF returned, without the access token.
+     *
+     * @param array<array-key, mixed> $request Element of partUploadRequests: method, url and headers.
+     */
+    private function uploadBatchPart(array $request, string $content): void
+    {
+        $url = self::string($request, 'url') ?? throw new KsefException('KSeF returned an upload request without a URL.');
+        $headers = [];
+
+        foreach (is_array($request['headers'] ?? null) ? $request['headers'] : [] as $name => $value) {
+            if (is_string($name) && is_scalar($value)) {
+                $headers[$name] = (string) $value;
+            }
+        }
+
+        try {
+            $response = $this->http->createPendingRequest()
+                ->timeout(max($this->config->timeout, self::PART_UPLOAD_TIMEOUT))
+                ->withBody($content, $headers['Content-Type'] ?? $headers['content-type'] ?? 'application/octet-stream')
+                ->withHeaders($headers)
+                ->send(strtoupper(self::string($request, 'method') ?? 'PUT'), $url);
+        } catch (ConnectionException $exception) {
+            throw ApiException::transport($exception);
+        }
+
+        if (! $response->successful()) {
+            $payload = $response->json();
+
+            throw ApiException::fromResponse(is_array($payload) ? $payload : [], $response->status());
+        }
     }
 
     private function offlineCertificate(): OfflineCertificate

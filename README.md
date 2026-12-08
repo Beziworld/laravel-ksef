@@ -7,7 +7,7 @@
 KSeF 2.0 (Krajowy System e-Faktur, the Polish National e-Invoicing System) client for Laravel:
 
 - authentication with a KSeF token (RSA-OAEP SHA-256) or a XAdES-signed request (qualified or KSeF certificate), with cached and refreshed access tokens
-- encrypted interactive sessions (AES-256-CBC)
+- encrypted interactive and batch sessions (AES-256-CBC), with collective UPO
 - a fluent FA(3) invoice builder that validates against the official XSD shipped with the package
 - invoice status, KSeF number, UPO, invoice download and metadata queries
 - the KOD I verification link for the QR code printed on invoice visualisations, and offline invoicing with the certificate-signed KOD II link
@@ -153,6 +153,32 @@ foreach ($submitted as $item) {
 
 Store `SubmittedInvoice::$sessionReferenceNumber` and `$invoiceReferenceNumber` to read the status and UPO later.
 Status codes: 100/150 processing, 200 accepted (KSeF number assigned), 440 duplicate, 450 semantic error.
+
+## Batch sessions
+
+Many invoices go faster in one batch session. The package zips them, splits the ZIP into parts of at most 100 MB,
+encrypts every part with the session key, uploads the parts (without the access token, as KSeF requires) and closes
+the session. KSeF processes it asynchronously:
+
+```php
+$batch = Ksef::sendBatch(['FV-1-11-2026' => $xml1, 'FV-2-11-2026' => $invoice2]); // string keys name the files
+
+$status = Ksef::waitForSession($batch, attempts: 120);  // SessionStatus, raise the attempts for large batches
+$status->successfulInvoiceCount;
+$status->failedInvoiceCount;
+
+foreach (Ksef::sessionInvoices($batch) as $result) {
+    $result->invoiceFileName;      // FV-1-11-2026.xml
+    $result->ksefNumber;           // null when rejected
+    $result->status->description;  // rejection reason
+}
+
+$upo = Ksef::sessionUpo($batch, $status->upoReferences[0]);  // collective UPO (XML)
+```
+
+`$batch->invoiceHashes` maps file names to the SHA-256 of each invoice. A package holds at most 50 parts and 5 GB;
+larger sets must be split into several batches. Pass `offline: true` for invoices issued in offline mode.
+`Ksef::session($reference)` reads the status of any interactive or batch session.
 
 ## Received invoices and downloads
 
