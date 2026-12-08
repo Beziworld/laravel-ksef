@@ -104,4 +104,30 @@ return [
         'interval_ms' => (int) env('KSEF_POLL_INTERVAL_MS', 1000),
     ],
 
+    /*
+    |--------------------------------------------------------------------------
+    | Retries and logging
+    |--------------------------------------------------------------------------
+    |
+    | Connection errors and 5xx responses of read-only requests (status and
+    | UPO polling, downloads, queries, authentication status) are retried with
+    | an exponential delay; attempts is the total number of tries, 1 disables
+    | retrying. Opening sessions, sending invoices and granting permissions are
+    | never repeated. HTTP 429 is not retried: the ApiException carries the
+    | Retry-After value.
+    |
+    | Set a log channel to record the method, URL, status and duration of
+    | every request. Bodies, headers, tokens and invoices are never logged.
+    |
+    */
+
+    'retry' => [
+        'attempts' => (int) env('KSEF_RETRY_ATTEMPTS', 3),
+        'sleep' => (int) env('KSEF_RETRY_SLEEP', 200),
+    ],
+
+    'log' => [
+        'channel' => env('KSEF_LOG_CHANNEL'),
+    ],
+
 ];

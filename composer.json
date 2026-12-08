@@ -26,7 +26,8 @@
         "guzzlehttp/guzzle": "^7.8",
         "illuminate/contracts": "^12.0|^13.0",
         "illuminate/http": "^12.0|^13.0",
-        "illuminate/support": "^12.0|^13.0"
+        "illuminate/support": "^12.0|^13.0",
+        "psr/log": "^2.0|^3.0"
     },
     "require-dev": {
         "beziworld/laravel-xades": "^1.0",

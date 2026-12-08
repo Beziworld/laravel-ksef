@@ -309,6 +309,47 @@ Ksef::revokePermission($permission->id);
 Persons identified by a certificate fingerprint need explicit `subjectDetails`. Permissions of entities, subunits,
 EU entities and authorisations (self-billing, tax representatives) are not covered by the package.
 
+## Testing your application
+
+`Ksef::fake()` replaces KSeF responses with canned ones, so the real client, its encryption and its data objects run
+in your tests without network access. The fake answers the whole authentication flow (challenge, token, status,
+redeem), interactive and batch sessions, statuses, UPO, invoice download and queries, limits and permissions. It
+publishes its own public key certificate, so the invoices you send can be decrypted and inspected. Assertions see only
+requests sent to the KSeF API.
+
+```php
+use Beziworld\Ksef\Facades\Ksef;
+use Beziworld\Ksef\Testing\KsefFake;
+
+Ksef::fake();                                                                  // every invoice accepted as KsefFake::KSEF_NUMBER
+Ksef::fake(['/sessions/*/invoices/*' => ['status' => ['code' => 450, 'description' => 'Błąd weryfikacji']]]);  // override any endpoint
+Ksef::fake(['/invoices/ksef/*' => $xml]);                                      // a string is returned as XML
+
+$this->post('/orders/7/invoice');
+
+Ksef::assertInvoiceSent(fn (string $xml) => str_contains($xml, '<P_2>FV/7/2026</P_2>'));
+Ksef::assertInvoiceDownloaded(KsefFake::KSEF_NUMBER);
+Ksef::assertSent(fn (Illuminate\Http\Client\Request $request) => str_ends_with($request->url(), '/sessions/online'));
+Ksef::assertNotSent(fn (Illuminate\Http\Client\Request $request) => str_contains($request->url(), '/sessions/batch'));
+Ksef::assertSentCount(9);
+Ksef::assertNothingSent();
+Ksef::recorded();                                                              // Collection of the KSeF requests
+```
+
+## Reliability and diagnostics
+
+- **Retries:** connection errors and 5xx responses of read-only requests are retried with an exponential delay
+  (`KSEF_RETRY_ATTEMPTS=3`, `KSEF_RETRY_SLEEP=200` ms, `1` disables it): status and UPO polling, invoice downloads,
+  metadata and permission queries, the challenge, public keys, authentication status and token refresh. Opening and
+  closing sessions, sending invoices, uploading batch parts, redeeming tokens and granting or revoking permissions are
+  never repeated, because a repeat could create a second session or invoice. HTTP 429 is not retried either:
+  `ApiException::retryAfter()` tells how long KSeF asks to wait.
+- **Logging:** set `KSEF_LOG_CHANNEL` to a log channel to record the method, URL, status and duration of every
+  request. Bodies, headers, tokens and invoices are never logged, and signatures in upload URLs are masked.
+- **Health check:** `php artisan ksef:ping` authenticates and reads the limits of the context (`GET /limits/context`).
+- **About:** `php artisan about` shows the environment, the authentication method, whether credentials and the offline
+  certificate are set, and the log channel.
+
 ## Errors
 
 | Exception | When |

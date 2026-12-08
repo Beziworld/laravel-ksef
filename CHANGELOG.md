@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Read-only FA(3) parsing: `InvoiceDocument::fromXml()` and `invoiceDocument()`; `invoice()` still returns the XML string.
 - Incremental download with the permanent storage high water mark: `InvoiceSync`, the `ksef:fetch-invoices` command and the `InvoiceReceived` event; `queryInvoices()` accepts `restrictToPermanentStorageHwmDate`, metadata carries `acquisitionDate` and `permanentStorageDate`.
 - Permissions of natural persons: `grantPersonPermissions()`, `revokePermission()`, `queryPersonPermissions()` and `permissionOperation()`.
+- `Ksef::fake()` test double with the full authentication, session, invoice, UPO and query flow, plus `assertSent()`, `assertNotSent()`, `assertSentCount()`, `assertNothingSent()`, `assertInvoiceSent()`, `assertInvoiceDownloaded()` and `recorded()`.
+- Retries of read-only requests after connection errors and 5xx responses (`KSEF_RETRY_ATTEMPTS`, `KSEF_RETRY_SLEEP`); sending invoices and opening sessions are never repeated.
+- Request logging to a configurable channel (`KSEF_LOG_CHANNEL`) without bodies, headers or tokens.
+- `ksef:ping` command, `limits()` and a KSeF section in `php artisan about`.
 
 ## [1.0.0] - 2026-11-04
 

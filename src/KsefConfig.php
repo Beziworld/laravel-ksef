@@ -6,6 +6,7 @@ namespace Beziworld\Ksef;
 
 use Beziworld\Ksef\Enums\Environment;
 use Beziworld\Ksef\Exceptions\InvalidConfiguration;
+use Beziworld\Ksef\Support\RetryPolicy;
 
 /**
  * Validated, immutable view of the "ksef" configuration file.
@@ -38,6 +39,9 @@ final readonly class KsefConfig
         public ?string $offlineCertificateKey = null,
         #[\SensitiveParameter]
         public ?string $offlineCertificatePassword = null,
+        public int $retryAttempts = 3,
+        public int $retrySleep = 200,
+        public ?string $logChannel = null,
     ) {}
 
     /**
@@ -54,6 +58,10 @@ final readonly class KsefConfig
         $polling = is_array($config['polling'] ?? null) ? $config['polling'] : [];
         /** @var array<string, mixed> $certificate */
         $certificate = is_array($config['certificate'] ?? null) ? $config['certificate'] : [];
+        /** @var array<string, mixed> $retry */
+        $retry = is_array($config['retry'] ?? null) ? $config['retry'] : [];
+        /** @var array<string, mixed> $log */
+        $log = is_array($config['log'] ?? null) ? $config['log'] : [];
         /** @var array<string, mixed> $offline */
         $offline = is_array($config['offline_certificate'] ?? null) ? $config['offline_certificate'] : [];
         $string = static fn(array $source, string $key): ?string => is_string($source[$key] ?? null) && trim($source[$key]) !== '' ? $source[$key] : null;
@@ -89,7 +97,15 @@ final readonly class KsefConfig
             offlineCertificatePath: $string($offline, 'path'),
             offlineCertificateKey: $string($offline, 'key'),
             offlineCertificatePassword: is_string($offline['password'] ?? null) ? $offline['password'] : null,
+            retryAttempts: is_numeric($retry['attempts'] ?? null) && (int) $retry['attempts'] >= 1 ? (int) $retry['attempts'] : 3,
+            retrySleep: is_numeric($retry['sleep'] ?? null) && (int) $retry['sleep'] >= 1 ? (int) $retry['sleep'] : 200,
+            logChannel: $string($log, 'channel'),
         );
+    }
+
+    public function retryPolicy(): RetryPolicy
+    {
+        return new RetryPolicy($this->retryAttempts, $this->retrySleep);
     }
 
     /**

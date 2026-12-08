@@ -311,6 +311,48 @@ Osoby identyfikowane odciskiem certyfikatu wymagają jawnego `subjectDetails`. U
 podrzędnych, podmiotów unijnych i uprawnienia podmiotowe (samofakturowanie, przedstawiciel podatkowy) nie są
 obsługiwane przez pakiet.
 
+## Testy w aplikacji
+
+`Ksef::fake()` podmienia odpowiedzi KSeF na przygotowane, więc w testach działa prawdziwy klient, jego szyfrowanie
+i obiekty danych, bez dostępu do sieci. Atrapa obsługuje cały proces uwierzytelnienia (challenge, token, status,
+redeem), sesje interaktywne i wsadowe, statusy, UPO, pobieranie i wyszukiwanie faktur, limity oraz uprawnienia.
+Publikuje własny certyfikat klucza publicznego, dzięki czemu wysłane faktury można odszyfrować i sprawdzić. Asercje
+widzą wyłącznie żądania wysłane do API KSeF.
+
+```php
+use Beziworld\Ksef\Facades\Ksef;
+use Beziworld\Ksef\Testing\KsefFake;
+
+Ksef::fake();                                                                  // każda faktura przyjęta jako KsefFake::KSEF_NUMBER
+Ksef::fake(['/sessions/*/invoices/*' => ['status' => ['code' => 450, 'description' => 'Błąd weryfikacji']]]);  // nadpisanie dowolnego endpointu
+Ksef::fake(['/invoices/ksef/*' => $xml]);                                      // tekst jest zwracany jako XML
+
+$this->post('/orders/7/invoice');
+
+Ksef::assertInvoiceSent(fn (string $xml) => str_contains($xml, '<P_2>FV/7/2026</P_2>'));
+Ksef::assertInvoiceDownloaded(KsefFake::KSEF_NUMBER);
+Ksef::assertSent(fn (Illuminate\Http\Client\Request $request) => str_ends_with($request->url(), '/sessions/online'));
+Ksef::assertNotSent(fn (Illuminate\Http\Client\Request $request) => str_contains($request->url(), '/sessions/batch'));
+Ksef::assertSentCount(9);
+Ksef::assertNothingSent();
+Ksef::recorded();                                                              // kolekcja żądań do KSeF
+```
+
+## Niezawodność i diagnostyka
+
+- **Ponawianie:** błędy połączenia i odpowiedzi 5xx żądań tylko do odczytu są ponawiane z wykładniczym opóźnieniem
+  (`KSEF_RETRY_ATTEMPTS=3`, `KSEF_RETRY_SLEEP=200` ms, `1` wyłącza ponawianie): odpytywanie statusów i UPO,
+  pobieranie faktur, wyszukiwanie metadanych i uprawnień, challenge, klucze publiczne, status uwierzytelnienia
+  i odświeżanie tokena. Otwierania i zamykania sesji, wysyłki faktur, przesyłania części paczki, wymiany tokena
+  (redeem) oraz nadawania i odbierania uprawnień pakiet nigdy nie powtarza, bo powtórka mogłaby utworzyć drugą sesję
+  lub fakturę. HTTP 429 również nie jest ponawiane: `ApiException::retryAfter()` podaje, ile KSeF każe czekać.
+- **Logowanie:** ustaw `KSEF_LOG_CHANNEL` na kanał logów, aby zapisywać metodę, URL, status i czas każdego żądania.
+  Treści, nagłówki, tokeny i faktury nigdy nie trafiają do logów, a podpisy w adresach przesyłania paczek są maskowane.
+- **Kontrola połączenia:** `php artisan ksef:ping` uwierzytelnia się i odczytuje limity kontekstu
+  (`GET /limits/context`).
+- **About:** `php artisan about` pokazuje środowisko, metodę uwierzytelnienia, czy ustawiono dane dostępowe
+  i certyfikat offline oraz kanał logów.
+
 ## Błędy
 
 | Wyjątek | Kiedy |

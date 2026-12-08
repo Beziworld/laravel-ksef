@@ -25,6 +25,7 @@ use Beziworld\Ksef\Fa3\InvoiceDocument;
 use Beziworld\Ksef\Support\AuthTokenRequest;
 use Beziworld\Ksef\Support\BatchPackage;
 use Beziworld\Ksef\Support\Crypto;
+use Beziworld\Ksef\Support\HttpLogger;
 use Beziworld\Ksef\Support\OfflineCertificate;
 use Beziworld\Ksef\Support\XadesSigner;
 use Carbon\CarbonImmutable;
@@ -39,6 +40,7 @@ use Illuminate\Http\Client\Factory as HttpFactory;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Sleep;
+use Psr\Log\LoggerInterface;
 
 /**
  * KSeF 2.0 API client.
@@ -71,6 +73,7 @@ final class KsefClient
         private readonly KsefConfig $config,
         private readonly HttpFactory $http,
         private readonly CacheFactory $cache,
+        private readonly ?LoggerInterface $logger = null,
     ) {}
 
     public function config(): KsefConfig
@@ -247,7 +250,7 @@ final class KsefClient
         $continuation = null;
 
         do {
-            $data = $this->json(fn(): Response => $this->authorized()
+            $data = $this->json(fn(): Response => $this->reading()
                 ->withHeaders($continuation !== null ? ['x-continuation-token' => $continuation] : [])
                 ->get('/sessions/' . rawurlencode($reference) . '/invoices', ['pageSize' => min(1000, max(10, $pageSize))]));
 
@@ -270,7 +273,7 @@ final class KsefClient
     {
         $reference = $session instanceof BatchSession ? $session->referenceNumber : $session;
 
-        return $this->ensureSuccessful(fn(): Response => $this->authorized()->accept('application/xml')
+        return $this->ensureSuccessful(fn(): Response => $this->reading()->accept('application/xml')
             ->get('/sessions/' . rawurlencode($reference) . '/upo/' . rawurlencode($upoReference)))->body();
     }
 
@@ -279,12 +282,12 @@ final class KsefClient
      */
     public function sessionStatus(string $sessionReference): array
     {
-        return $this->json(fn(): Response => $this->authorized()->get('/sessions/' . rawurlencode($sessionReference)));
+        return $this->json(fn(): Response => $this->reading()->get('/sessions/' . rawurlencode($sessionReference)));
     }
 
     public function invoiceStatus(SubmittedInvoice $invoice): InvoiceStatus
     {
-        return InvoiceStatus::fromArray($this->json(fn(): Response => $this->authorized()->get($this->invoicePath($invoice))));
+        return InvoiceStatus::fromArray($this->json(fn(): Response => $this->reading()->get($this->invoicePath($invoice))));
     }
 
     /**
@@ -312,7 +315,7 @@ final class KsefClient
      */
     public function upo(SubmittedInvoice $invoice): string
     {
-        return $this->ensureSuccessful(fn(): Response => $this->authorized()->accept('application/xml')->get($this->invoicePath($invoice) . '/upo'))->body();
+        return $this->ensureSuccessful(fn(): Response => $this->reading()->accept('application/xml')->get($this->invoicePath($invoice) . '/upo'))->body();
     }
 
     /**
@@ -320,7 +323,7 @@ final class KsefClient
      */
     public function invoice(string $ksefNumber): string
     {
-        return $this->ensureSuccessful(fn(): Response => $this->authorized()->accept('application/xml')->get('/invoices/ksef/' . rawurlencode($ksefNumber)))->body();
+        return $this->ensureSuccessful(fn(): Response => $this->reading()->accept('application/xml')->get('/invoices/ksef/' . rawurlencode($ksefNumber)))->body();
     }
 
     /**
@@ -352,7 +355,7 @@ final class KsefClient
     ): InvoicePage {
         $query = http_build_query(['sortOrder' => 'Asc', 'pageOffset' => max(0, $pageOffset), 'pageSize' => min(250, max(10, $pageSize))]);
 
-        return InvoicePage::fromArray($this->json(fn(): Response => $this->authorized()->post('/invoices/query/metadata?' . $query, [
+        return InvoicePage::fromArray($this->json(fn(): Response => $this->reading()->post('/invoices/query/metadata?' . $query, [
             'subjectType' => $subjectType,
             'dateRange' => [
                 'dateType' => $dateType,
@@ -438,6 +441,16 @@ final class KsefClient
     }
 
     /**
+     * Limits of the current context (session sizes, invoice counts, tokens); a cheap authenticated read.
+     *
+     * @return array<array-key, mixed>
+     */
+    public function limits(): array
+    {
+        return $this->json(fn(): Response => $this->reading()->get('/limits/context'));
+    }
+
+    /**
      * Grants a natural person permissions in the current context; KSeF processes the grant asynchronously.
      *
      * Without $subjectDetails the person is described by the first and last
@@ -502,7 +515,7 @@ final class KsefClient
     ): PermissionPage {
         $query = http_build_query(['pageOffset' => max(0, $pageOffset), 'pageSize' => min(100, max(10, $pageSize))]);
 
-        return PermissionPage::fromArray($this->json(fn(): Response => $this->authorized()->post('/permissions/query/persons/grants?' . $query, ['queryType' => $queryType] + $filters)));
+        return PermissionPage::fromArray($this->json(fn(): Response => $this->reading()->post('/permissions/query/persons/grants?' . $query, ['queryType' => $queryType] + $filters)));
     }
 
     /**
@@ -510,7 +523,7 @@ final class KsefClient
      */
     public function permissionOperation(string $referenceNumber): PermissionOperationStatus
     {
-        return PermissionOperationStatus::fromArray($this->json(fn(): Response => $this->authorized()->get('/permissions/operations/' . rawurlencode($referenceNumber))));
+        return PermissionOperationStatus::fromArray($this->json(fn(): Response => $this->reading()->get('/permissions/operations/' . rawurlencode($referenceNumber))));
     }
 
     /**
@@ -565,7 +578,7 @@ final class KsefClient
      */
     public function challenge(): array
     {
-        $challenge = $this->json(fn(): Response => $this->request()->post('/auth/challenge'));
+        $challenge = $this->json(fn(): Response => $this->retrying($this->request())->post('/auth/challenge'));
 
         return [
             'challenge' => self::string($challenge, 'challenge') ?? throw new KsefException('KSeF returned no authentication challenge.'),
@@ -611,7 +624,7 @@ final class KsefClient
     public function certificate(string $usage): array
     {
         /** @var array<array-key, mixed> $certificates */
-        $certificates = $this->store()->remember($this->cacheKey('certificates'), 3600, fn(): array => $this->json(fn(): Response => $this->request()->get('/security/public-key-certificates')));
+        $certificates = $this->store()->remember($this->cacheKey('certificates'), 3600, fn(): array => $this->json(fn(): Response => $this->retrying($this->request())->get('/security/public-key-certificates')));
         $now = CarbonImmutable::now();
 
         foreach ($certificates as $certificate) {
@@ -704,7 +717,7 @@ final class KsefClient
         }
 
         try {
-            $response = $this->http->createPendingRequest()
+            $response = $this->pending()
                 ->timeout(max($this->config->timeout, self::PART_UPLOAD_TIMEOUT))
                 ->withBody($content, $headers['Content-Type'] ?? $headers['content-type'] ?? 'application/octet-stream')
                 ->withHeaders($headers)
@@ -745,7 +758,7 @@ final class KsefClient
     private function awaitAuthentication(string $reference, string $authenticationToken): void
     {
         for ($attempt = 1; $attempt <= $this->config->pollAttempts; $attempt++) {
-            $data = $this->json(fn(): Response => $this->request()->withToken($authenticationToken)->get('/auth/' . rawurlencode($reference)));
+            $data = $this->json(fn(): Response => $this->retrying($this->request())->withToken($authenticationToken)->get('/auth/' . rawurlencode($reference)));
             $status = is_array($data['status'] ?? null) ? $data['status'] : [];
             $code = is_numeric($status['code'] ?? null) ? (int) $status['code'] : 0;
 
@@ -770,7 +783,7 @@ final class KsefClient
 
     private function refresh(AccessTokens $tokens): AccessTokens
     {
-        $data = $this->json(fn(): Response => $this->request()->withToken((string) $tokens->refreshToken)->post('/auth/token/refresh'), false);
+        $data = $this->json(fn(): Response => $this->retrying($this->request())->withToken((string) $tokens->refreshToken)->post('/auth/token/refresh'), false);
 
         return AccessTokens::fromArray($data, $tokens);
     }
@@ -824,11 +837,46 @@ final class KsefClient
 
     private function request(): PendingRequest
     {
-        return $this->http->createPendingRequest()->baseUrl($this->config->environment->apiUrl())
+        return $this->pending()->baseUrl($this->config->environment->apiUrl())
             ->acceptJson()
             ->asJson()
             ->timeout($this->config->timeout)
             ->withHeaders(['X-Error-Format' => 'problem-details']);
+    }
+
+    /**
+     * Fresh request with the optional request logging.
+     */
+    private function pending(): PendingRequest
+    {
+        $request = $this->http->createPendingRequest();
+
+        if ($this->logger !== null) {
+            $request->withMiddleware(HttpLogger::middleware($this->logger, 'KSeF'));
+        }
+
+        return $request;
+    }
+
+    /**
+     * Authorised request that is repeated after transient failures.
+     *
+     * Only reads use it: status and UPO polling, invoice downloads, metadata
+     * and permission queries (read-only POST requests), plus the challenge,
+     * public key, authentication status and token refresh requests. Opening
+     * and closing sessions, sending invoices, uploading batch parts, redeeming
+     * tokens and granting or revoking permissions are never repeated, because
+     * KSeF documents no idempotency key for them and a repeat could create a
+     * second session, invoice or operation.
+     */
+    private function reading(): PendingRequest
+    {
+        return $this->retrying($this->authorized());
+    }
+
+    private function retrying(PendingRequest $request): PendingRequest
+    {
+        return $this->config->retryPolicy()->apply($request);
     }
 
     private function authorized(): PendingRequest

@@ -5,6 +5,10 @@ declare(strict_types=1);
 namespace Beziworld\Ksef\Facades;
 
 use Beziworld\Ksef\KsefClient;
+use Beziworld\Ksef\Testing\KsefFake;
+use Closure;
+use Illuminate\Http\Client\Factory as HttpFactory;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Facade;
 
 /**
@@ -40,6 +44,7 @@ use Illuminate\Support\Facades\Facade;
  * @method static void forgetTokens()
  * @method static array{certificate: string, publicKeyId: ?string} certificate(string $usage)
  * @method static \Beziworld\Ksef\KsefConfig config()
+ * @method static array<array-key, mixed> limits()
  *
  * @see KsefClient
  */
@@ -48,5 +53,69 @@ final class Ksef extends Facade
     protected static function getFacadeAccessor(): string
     {
         return KsefClient::class;
+    }
+
+    /**
+     * Replaces KSeF HTTP responses with canned ones for the current test.
+     *
+     * @param array<string, mixed> $responses Overrides keyed by an API path pattern, see KsefFake::fake().
+     */
+    public static function fake(array $responses = []): KsefFake
+    {
+        /** @var array<string, array<array-key, mixed>|string|\GuzzleHttp\Promise\PromiseInterface|\Illuminate\Http\Client\Response|(Closure(\Illuminate\Http\Client\Request): mixed)> $responses */
+        return self::testDouble()->fake($responses);
+    }
+
+    /**
+     * @param (Closure(\Illuminate\Http\Client\Request): bool)|null $callback
+     */
+    public static function assertSent(?Closure $callback = null): void
+    {
+        self::testDouble()->assertSent($callback);
+    }
+
+    /**
+     * @param (Closure(\Illuminate\Http\Client\Request): bool)|null $callback
+     */
+    public static function assertNotSent(?Closure $callback = null): void
+    {
+        self::testDouble()->assertNotSent($callback);
+    }
+
+    public static function assertSentCount(int $count): void
+    {
+        self::testDouble()->assertSentCount($count);
+    }
+
+    public static function assertNothingSent(): void
+    {
+        self::testDouble()->assertNothingSent();
+    }
+
+    /**
+     * @param (Closure(string): bool)|null $callback Receives the decrypted invoice XML.
+     */
+    public static function assertInvoiceSent(?Closure $callback = null): void
+    {
+        self::testDouble()->assertInvoiceSent($callback);
+    }
+
+    public static function assertInvoiceDownloaded(?string $ksefNumber = null): void
+    {
+        self::testDouble()->assertInvoiceDownloaded($ksefNumber);
+    }
+
+    /**
+     * @param (Closure(\Illuminate\Http\Client\Request): bool)|null $callback
+     * @return Collection<int, \Illuminate\Http\Client\Request>
+     */
+    public static function recorded(?Closure $callback = null): Collection
+    {
+        return self::testDouble()->recorded($callback);
+    }
+
+    private static function testDouble(): KsefFake
+    {
+        return new KsefFake(static::getFacadeApplication()?->make(HttpFactory::class) ?? new HttpFactory());
     }
 }
